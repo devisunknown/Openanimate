@@ -7,6 +7,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 AspectRatio = Literal["9:16", "16:9", "1:1", "4:5"]
 CameraPreset = Literal["static", "dolly", "orbit", "pan", "crash_zoom"]
+StylePreset = Literal["watercolor", "cinematic", "anime", "claymation", "pixel", "3d", "noir", "paper"]
+VideoMode = Literal["draft", "standard", "high"]
 JobStatus = Literal["queued", "submitted", "in_progress", "completed", "failed", "cancelled"]
 ShotStatus = Literal["planned", "keyframe_ready", "animating", "animated", "failed"]
 
@@ -17,6 +19,7 @@ class Project(BaseModel):
     style: str
     aspect_ratio: AspectRatio
     spending_limit_usd: float = Field(gt=0)
+    mode: VideoMode = "standard"
     created_at: datetime
 
 
@@ -68,6 +71,9 @@ class ModelSpec(BaseModel):
     endpoint: str
     price_usd: float = Field(ge=0)
     unit: str
+    resolution: str | None = None
+    image_field: str = "image_url"
+    options: dict[str, object] = Field(default_factory=dict)
 
 
 class CostItem(BaseModel):
@@ -82,6 +88,7 @@ class CostItem(BaseModel):
 
 class CostEstimate(BaseModel):
     project_id: str
+    mode: VideoMode = "standard"
     items: list[CostItem]
     total_usd: float
     spent_usd: float

@@ -6,30 +6,78 @@ provider = "fal"
 endpoint = "fal-ai/nano-banana-pro/edit"
 price_usd = 0.15
 unit = "image"
+resolution = "1K"
 
 [models.image.keyframe_text]
 provider = "fal"
 endpoint = "fal-ai/nano-banana-pro"
 price_usd = 0.15
 unit = "image"
+resolution = "1K"
+
+[models.image.keyframe_draft]
+provider = "fal"
+endpoint = "fal-ai/nano-banana-2/edit"
+price_usd = 0.08
+unit = "image"
+resolution = "1K"
+
+[models.image.keyframe_text_draft]
+provider = "fal"
+endpoint = "fal-ai/nano-banana-2"
+price_usd = 0.08
+unit = "image"
+resolution = "1K"
+
+[models.image.keyframe_high]
+provider = "fal"
+endpoint = "fal-ai/nano-banana-pro/edit"
+price_usd = 0.15
+unit = "image"
+resolution = "2K"
+
+[models.image.keyframe_text_high]
+provider = "fal"
+endpoint = "fal-ai/nano-banana-pro"
+price_usd = 0.15
+unit = "image"
+resolution = "2K"
 
 [models.image.character]
 provider = "fal"
 endpoint = "fal-ai/nano-banana-pro"
 price_usd = 0.15
 unit = "image"
+resolution = "1K"
 
-[models.image.keyframe_budget]
+[models.image.character_draft]
 provider = "fal"
-endpoint = "fal-ai/nano-banana-2/edit"
+endpoint = "fal-ai/nano-banana-2"
 price_usd = 0.08
 unit = "image"
+resolution = "1K"
+
+[models.image.character_high]
+provider = "fal"
+endpoint = "fal-ai/nano-banana-pro"
+price_usd = 0.15
+unit = "image"
+resolution = "2K"
 
 [models.video.i2v]
 provider = "fal"
 endpoint = "fal-ai/kling-video/v2.5-turbo/pro/image-to-video"
 price_usd = 0.07
 unit = "second"
+image_field = "image_url"
+
+[models.video.i2v_high]
+provider = "fal"
+endpoint = "fal-ai/kling-video/v2.6/pro/image-to-video"
+price_usd = 0.07
+unit = "second"
+image_field = "start_image_url"
+options = { generate_audio = false }
 
 [models.audio.voice]
 provider = "fal"
@@ -37,10 +85,10 @@ endpoint = "fal-ai/minimax/speech-2.8-hd"
 price_usd = 0.10
 unit = "1000_characters"
 
-[models.audio.voice_budget]
+[models.audio.voice_draft]
 provider = "fal"
-endpoint = "fal-ai/kokoro/american-english"
-price_usd = 0.02
+endpoint = "fal-ai/minimax/speech-2.8-turbo"
+price_usd = 0.06
 unit = "1000_characters"
 
 [models.audio.music]

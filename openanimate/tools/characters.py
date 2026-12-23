@@ -27,6 +27,7 @@ from openanimate.projects import (
     save_character,
     validate_character_id,
 )
+from openanimate.presets import model_key_for
 from openanimate.providers import get_provider
 from openanimate.providers.base import ProviderError
 from openanimate.tools.shots import _wait_for_job
@@ -177,11 +178,13 @@ def register(mcp: FastMCP) -> None:
                 resolved_id = _resolve_character_id(project_id, clean_name, clean_description)
 
             models = load_models()
-            if "image.character" not in models:
+            model_key = model_key_for(project.mode, "character")
+            if model_key not in models:
                 raise CostError(
-                    "Model key 'image.character' is missing from models.toml. Restore the default character entry."
+                    f"Model key {model_key!r} is missing from models.toml. Restore the default character entries."
                 )
-            spec = models["image.character"]
+            spec = models[model_key]
+            resolution = spec.resolution or "1K"
             prompt = _character_prompt(clean_name, clean_description, project.style)
             input_hash = jobs.hash_payload(
                 {
@@ -192,7 +195,7 @@ def register(mcp: FastMCP) -> None:
                     "description": clean_description,
                     "style": project.style,
                     "aspect_ratio": project.aspect_ratio,
-                    "resolution": "1K",
+                    "resolution": resolution,
                     "output_format": "png",
                     "num_images": num_references,
                 }
@@ -220,7 +223,7 @@ def register(mcp: FastMCP) -> None:
             arguments = {
                 "prompt": prompt,
                 "aspect_ratio": project.aspect_ratio,
-                "resolution": "1K",
+                "resolution": resolution,
                 "output_format": "png",
                 "num_images": num_references,
             }

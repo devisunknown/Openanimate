@@ -28,6 +28,8 @@ Keep `FAL_KEY` in your shell or in the MCP client config. Never commit it.
 
 The server uses stdio. Stdout carries MCP messages, so logs go to stderr only.
 
+Agent instructions live in `skill/SKILL.md`. Copy that file into your agent's skills folder, or paste it into the agent instructions so the agent follows the story, budget, review and compose workflow.
+
 For a free dry run with no paid calls, set `OPENANIMATE_PROVIDER=mock`. The mock provider writes placeholder files and needs no key.
 
 ## Connect an MCP client
@@ -54,7 +56,7 @@ Tools so far:
 
 | Tool | Does |
 |---|---|
-| `create_project` | Create `~/OpenAnimate/<project_id>/` with `project.json` and subfolders |
+| `create_project` | Create `~/OpenAnimate/<project_id>/` with style preset or free style, aspect ratio, limit and mode |
 | `get_project` | Read one project |
 | `list_projects` | List all projects, newest first |
 | `create_character` | Generate and save 1 to 4 reference images for a character |
@@ -81,7 +83,21 @@ Prices were checked on fal.ai/pricing on 23 December 2026 and live in `models.to
 | Voice | `fal-ai/minimax/speech-2.8-hd` | $0.10 per 1,000 characters |
 | Music | `fal-ai/minimax-music/v2` | $0.03 per generation |
 
-Example: one 5-second shot costs $0.15 for the keyframe plus $0.35 for the clip, so $0.50 before retries. Kling 2.5 Turbo Pro supports 5 or 10 second clips only.
+Example: one 5-second shot costs $0.15 for the keyframe plus $0.35 for the clip, so $0.50 before retries in standard mode. Kling clips support 5 or 10 seconds only.
+
+## Presets and modes
+
+- **Style presets** (`style_preset` on `create_project`): `watercolor`, `cinematic`, `anime`, `claymation`, `pixel`, `3d`, `noir`, `paper`. A free-text `style` still works. Presets are stored as full style sentences in `project.json`.
+- **Camera presets** (`camera_preset` on each storyboard shot): `static`, `dolly`, `orbit`, `pan`, `crash_zoom`. The preset adds framing words to the keyframe prompt and camera movement words to the clip prompt. This model has no separate camera parameter, so the move is written in the prompt text.
+- **Modes** (`mode` on `create_project`, or `mode` on `estimate_cost` to price another mode):
+
+| Mode | Keyframes and characters | Video | Voice |
+|---|---|---|---|
+| `draft` | Nano Banana 2 at 1K, $0.08 per image | Kling 2.5 Turbo Pro, $0.07/s | MiniMax Speech 2.8 Turbo, $0.06 per 1,000 chars |
+| `standard` | Nano Banana Pro at 1K, $0.15 per image | Kling 2.5 Turbo Pro, $0.07/s | MiniMax Speech 2.8 HD, $0.10 per 1,000 chars |
+| `high` | Nano Banana Pro at 2K, $0.15 per image | Kling 2.6 Pro with `generate_audio=false`, $0.07/s | MiniMax Speech 2.8 HD, $0.10 per 1,000 chars |
+
+Music is MiniMax Music v2 at $0.03 per track in all modes. High mode uses Kling 2.6 Pro without native audio because voice and music are mixed in `compose_video`. Sources: fal.ai/pricing and the model API pages for Nano Banana 2, Nano Banana Pro, Kling 2.5 Turbo Pro, Kling 2.6 Pro, Speech 2.8 HD and Turbo, and MiniMax Music v2 (checked 23 December 2026).
 
 `compose_video` runs FFmpeg locally and costs $0.00. It writes `exports/<name>.mp4` and `exports/<name>.srt`. For 9:16 projects the MP4 is 1080x1920. Subtitles come from each shot's voice text and are burned with Pillow-rendered overlays, because the Homebrew FFmpeg build has no libass.
 
@@ -115,4 +131,4 @@ Tests mock every paid API and need no `FAL_KEY`.
 - [x] Phase 2: First clip (keyframe, animate, jobs, cost estimate, budget, dedupe, restart resume)
 - [x] Phase 3: Characters (references and storyboard)
 - [x] Phase 4: Full video (voice, music, compose)
-- [ ] Phase 5: Polish (camera presets, style presets, draft and high-quality modes, SKILL.md)
+- [x] Phase 5: Polish (camera presets, style presets, draft and high-quality modes, SKILL.md)

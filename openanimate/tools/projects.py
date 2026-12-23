@@ -6,7 +6,7 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from pydantic import Field
 
-from openanimate.models import AspectRatio, Project, ProjectList
+from openanimate.models import AspectRatio, Project, ProjectList, StylePreset, VideoMode
 from openanimate.projects import (
     ProjectError,
     create_project as create_project_record,
@@ -19,22 +19,36 @@ def register(mcp: FastMCP) -> None:
     @mcp.tool
     def create_project(
         title: Annotated[str, Field(description="Short working title for the video.", min_length=1, max_length=120)],
-        style: Annotated[str, Field(description="Visual style for the whole project, for example 'cinematic watercolor storybook'.", min_length=1)],
+        style: Annotated[
+            str | None,
+            Field(description="Free-text style, for example 'clay stop motion with warm lights'. Omit to use style_preset or the default watercolor look."),
+        ] = None,
+        style_preset: Annotated[
+            StylePreset | None,
+            Field(description="Named style preset: watercolor, cinematic, anime, claymation, pixel, 3d, noir or paper. Overrides style when set."),
+        ] = None,
         aspect_ratio: Annotated[AspectRatio, Field(description="Output aspect ratio. Use 9:16 for vertical Shorts.")] = "9:16",
         spending_limit_usd: Annotated[float, Field(description="Hard spending limit in USD for this project.", gt=0)] = 10.0,
+        mode: Annotated[
+            VideoMode,
+            Field(description="draft = cheaper images and voice; standard = balanced; high = 2K keyframes and Kling 2.6 Pro."),
+        ] = "standard",
     ) -> Project:
         """Create a project folder under ~/OpenAnimate with characters, shots, audio and exports folders.
 
-        Next step: call get_project to confirm the settings, then create characters or save a storyboard.
+        Style can be a free-text description or a named preset. Mode sets model quality: draft costs less, high gives 2K keyframes.
+        Next step: call estimate_cost with the user's budget, then create characters and save a storyboard.
         """
         try:
             return create_project_record(
                 title=title,
                 style=style,
+                style_preset=style_preset,
                 aspect_ratio=aspect_ratio,
                 spending_limit_usd=spending_limit_usd,
+                mode=mode,
             )
-        except ProjectError as exc:
+        except (ProjectError, ValueError) as exc:
             raise ToolError(str(exc)) from exc
 
     @mcp.tool

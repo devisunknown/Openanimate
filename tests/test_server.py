@@ -33,7 +33,7 @@ async def test_tools_are_listed_with_schemas(mcp_client) -> None:
         assert tool.input_schema["type"] == "object"
         assert tool.output_schema is not None
     create_props = by_name["create_project"].input_schema["properties"]
-    assert {"title", "style", "aspect_ratio", "spending_limit_usd"} <= set(create_props)
+    assert {"title", "style", "style_preset", "aspect_ratio", "spending_limit_usd", "mode"} <= set(create_props)
 
 
 async def test_create_get_and_list_projects_through_mcp(mcp_client, isolated_home: Path) -> None:

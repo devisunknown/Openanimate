@@ -6,6 +6,7 @@ from typing import Any
 from openanimate.config import load_models
 from openanimate.db import connect
 from openanimate.models import CostEstimate, CostItem, ModelSpec, Project, Shot
+from openanimate.presets import model_key_for
 from openanimate.projects import (
     InvalidProjectInput,
     ProjectError,
@@ -75,9 +76,13 @@ def estimate_cost(
     include_voice: bool = False,
     voice_characters: int = 0,
     include_music: bool = False,
+    mode: str | None = None,
 ) -> CostEstimate:
     project: Project = get_project(project_id)
     models = load_models()
+    active_mode = mode or project.mode
+    if active_mode not in ("draft", "standard", "high"):
+        raise CostError(f"Unknown mode {active_mode!r}. Use draft, standard or high.")
     items: list[CostItem] = []
 
     if shot_id is not None:
@@ -105,23 +110,25 @@ def estimate_cost(
         raise InvalidProjectInput("Each shot duration must be 5 or 10 seconds. Update the shot durations first.")
 
     if include_keyframe:
-        keyframe_spec = _spec(models, "image.keyframe")
+        keyframe_key = model_key_for(active_mode, "keyframe")
+        keyframe_spec = _spec(models, keyframe_key)
         items.append(
             _cost_item(
                 label=f"Keyframes ({len(shots_for_pricing)} images)",
-                model_key="image.keyframe",
+                model_key=keyframe_key,
                 spec=keyframe_spec,
                 quantity=Decimal(len(shots_for_pricing)),
             )
         )
 
     if include_animation:
-        video_spec = _spec(models, "video.i2v")
+        video_key = model_key_for(active_mode, "video")
+        video_spec = _spec(models, video_key)
         total_seconds = sum(Decimal(str(shot.duration_seconds)) for shot in shots_for_pricing)
         items.append(
             _cost_item(
                 label=f"Image-to-video ({_money(total_seconds)} seconds)",
-                model_key="video.i2v",
+                model_key=video_key,
                 spec=video_spec,
                 quantity=total_seconds,
             )
@@ -130,22 +137,24 @@ def estimate_cost(
     if include_voice:
         if voice_characters <= 0:
             raise InvalidProjectInput("voice_characters must be positive when include_voice is true.")
-        voice_spec = _spec(models, "audio.voice")
+        voice_key = model_key_for(active_mode, "voice")
+        voice_spec = _spec(models, voice_key)
         items.append(
             _cost_item(
                 label=f"Voice ({voice_characters} characters)",
-                model_key="audio.voice",
+                model_key=voice_key,
                 spec=voice_spec,
                 quantity=Decimal(voice_characters) / Decimal(1000),
             )
         )
 
     if include_music:
-        music_spec = _spec(models, "audio.music")
+        music_key = model_key_for(active_mode, "music")
+        music_spec = _spec(models, music_key)
         items.append(
             _cost_item(
                 label="Music (1 track)",
-                model_key="audio.music",
+                model_key=music_key,
                 spec=music_spec,
                 quantity=Decimal(1),
             )
@@ -156,6 +165,7 @@ def estimate_cost(
     remaining = Decimal(str(project.spending_limit_usd)) - Decimal(str(spent)) - Decimal(str(reserved))
     return CostEstimate(
         project_id=project_id,
+        mode=active_mode,
         items=items,
         total_usd=_money(total),
         spent_usd=spent,

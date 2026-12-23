@@ -25,6 +25,7 @@ from openanimate.projects import (
     upsert_shot,
     validate_shot_id,
 )
+from openanimate.presets import model_key_for
 from openanimate.providers import get_provider
 from openanimate.providers.base import Provider, ProviderError
 from openanimate.tools.shots import _wait_for_job
@@ -155,9 +156,9 @@ def register(mcp: FastMCP) -> None:
             Field(description="Set true to pay for new audio even if this exact line was generated before."),
         ] = False,
     ) -> VoiceResult:
-        """Generate narration or dialogue for one shot with MiniMax Speech 2.8 HD and save it as MP3.
+        """Generate narration or dialogue for one shot with MiniMax Speech and save it as MP3.
 
-        Cost is $0.10 per 1,000 characters, for example about $0.01 for 100 characters.
+        Cost is $0.10 per 1,000 characters in standard and high mode, and $0.06 in draft mode (Speech 2.8 Turbo).
         The line is stored as the shot's subtitle text. The same input is never submitted twice unless regenerate is true.
         Next step: review the audio, add music with add_music, then call compose_video.
         """
@@ -177,9 +178,12 @@ def register(mcp: FastMCP) -> None:
             if not 0.5 <= float(speed) <= 2.0:
                 raise InvalidProjectInput("speed must be between 0.5 and 2.0.")
             models = load_models()
-            if "audio.voice" not in models:
-                raise CostError("Model key 'audio.voice' is missing from models.toml. Restore the default voice entry.")
-            spec = models["audio.voice"]
+            voice_key = model_key_for(project.mode, "voice")
+            if voice_key not in models:
+                raise CostError(
+                    f"Model key {voice_key!r} is missing from models.toml. Restore the default voice entries."
+                )
+            spec = models[voice_key]
             voice_setting: dict[str, object] = {"voice_id": clean_voice, "speed": float(speed)}
             if emotion is not None:
                 voice_setting["emotion"] = emotion
@@ -272,9 +276,12 @@ def register(mcp: FastMCP) -> None:
                     f"lyrics_prompt is too long ({len(lyrics)} characters). Keep it at or below 3000 characters."
                 )
             models = load_models()
-            if "audio.music" not in models:
-                raise CostError("Model key 'audio.music' is missing from models.toml. Restore the default music entry.")
-            spec = models["audio.music"]
+            music_key = model_key_for(project.mode, "music")
+            if music_key not in models:
+                raise CostError(
+                    f"Model key {music_key!r} is missing from models.toml. Restore the default music entry."
+                )
+            spec = models[music_key]
             arguments = {"prompt": clean_prompt, "lyrics_prompt": lyrics}
             input_hash = jobs.hash_payload(
                 {

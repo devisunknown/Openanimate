@@ -29,6 +29,7 @@ from openanimate.models import (
     Shot,
     StoryboardResult,
     StoryboardShotInput,
+    VideoMode,
 )
 from openanimate.projects import (
     InvalidProjectInput,
@@ -45,6 +46,7 @@ from openanimate.projects import (
     upsert_shot,
     validate_shot_id,
 )
+from openanimate.presets import camera_instruction, model_key_for
 from openanimate.providers import get_provider
 from openanimate.providers.base import Provider, ProviderError, with_retry
 
@@ -56,8 +58,22 @@ DEFAULT_NEGATIVE_PROMPT = "blur, distort, and low quality"
 TERMINAL_STATUSES = ("completed", "failed", "cancelled")
 
 
-def _with_style(prompt: str, style: str) -> str:
-    return f"{prompt.strip()} Visual style: {style.strip()}."
+def _compose_prompt(prompt: str, camera_preset: str, stage: str, style: str | None = None) -> str:
+    parts = [prompt.strip()]
+    if style:
+        parts.append(f"Visual style: {style.strip()}.")
+    try:
+        instruction = camera_instruction(camera_preset, stage)
+    except ValueError as exc:
+        raise InvalidProjectInput(str(exc)) from exc
+    parts.append(f"Camera: {instruction}")
+    composed = " ".join(parts)
+    if len(composed) > MAX_PROMPT_CHARS:
+        raise InvalidProjectInput(
+            f"Prompt with style and camera instructions is too long ({len(composed)} characters). "
+            f"Shorten the prompt so it stays at or below {MAX_PROMPT_CHARS} characters."
+        )
+    return composed
 
 
 def _clean_prompt(prompt: str) -> str:
@@ -293,10 +309,14 @@ def register(mcp: FastMCP) -> None:
             int, Field(description="Number of narration characters to price when include_voice is true.")
         ] = 0,
         include_music: Annotated[bool, Field(description="Include one music track.")] = False,
+        mode: Annotated[
+            VideoMode | None,
+            Field(description="Price a different mode than the project mode: draft, standard or high."),
+        ] = None,
     ) -> CostEstimate:
         """Estimate the cost in USD of a shot or a whole project before spending money.
 
-        Uses the prices in models.toml and counts money already spent plus estimates reserved by pending jobs.
+        Uses the prices in models.toml for the project mode (draft, standard or high) and counts money already spent plus estimates reserved by pending jobs.
         This tool submits nothing. If within_budget is false, reduce the scope or create a project with a higher limit.
         """
         try:
@@ -309,6 +329,7 @@ def register(mcp: FastMCP) -> None:
                 include_voice=include_voice,
                 voice_characters=voice_characters,
                 include_music=include_music,
+                mode=mode,
             )
         except (ProjectError, CostError) as exc:
             raise ToolError(str(exc)) from exc
@@ -319,7 +340,10 @@ def register(mcp: FastMCP) -> None:
         shot_id: Annotated[str, Field(description="Shot ID, for example 'shot-01'. Reuse it in animate_shot.")],
         prompt: Annotated[str, Field(description="What the first frame shows. Add camera and lighting details.")],
         duration_seconds: Annotated[int, Field(description="Planned clip length: 5 or 10 seconds.")] = 5,
-        camera_preset: Annotated[CameraPreset, Field(description="Camera move preset saved on the shot.")] = "static",
+        camera_preset: Annotated[
+            CameraPreset | None,
+            Field(description="Camera preset for the shot. Omit to keep the storyboard preset, or use static for a locked-off camera."),
+        ] = None,
         character_ids: Annotated[
             list[str] | None,
             Field(description="Character IDs whose reference images keep faces and outfits the same."),
@@ -331,7 +355,8 @@ def register(mcp: FastMCP) -> None:
     ) -> ToolResult:
         """Generate the first frame of a shot, save it in the project, and return the image to view.
 
-        Uses character reference images when character_ids is set. Cost is $0.15 per image with the default model.
+        Uses character reference images when character_ids is set. The shot's camera preset shapes the framing and later the camera move.
+        Cost depends on the project mode: $0.15 per image in standard and high, $0.08 in draft.
         The same input is never submitted twice unless regenerate is true; a repeat returns the saved image.
         Next step: review the image with the user, then call animate_shot with the same shot_id.
         """
@@ -341,18 +366,24 @@ def register(mcp: FastMCP) -> None:
             cleaned_prompt = _clean_prompt(prompt)
             duration = _check_duration(duration_seconds)
             existing_shot = get_shot(project_id, shot_id)
+            resolved_camera: str = (
+                camera_preset
+                if camera_preset is not None
+                else (existing_shot.camera_preset if existing_shot else "static")
+            )
             char_ids = list(character_ids) if character_ids is not None else (
                 existing_shot.character_ids if existing_shot else []
             )
             refs = _character_refs(project_id, char_ids)
             models = load_models()
-            model_key = "image.keyframe" if refs else "image.keyframe_text"
+            model_key = model_key_for(project.mode, "keyframe" if refs else "keyframe_text")
             if model_key not in models:
                 raise CostError(
                     f"Model key {model_key!r} is missing from models.toml. Restore the default keyframe entries."
                 )
             spec = models[model_key]
-            final_prompt = _with_style(cleaned_prompt, project.style)
+            resolution = spec.resolution or "1K"
+            final_prompt = _compose_prompt(cleaned_prompt, resolved_camera, "keyframe", style=project.style)
             input_hash = jobs.hash_payload(
                 {
                     "kind": "keyframe",
@@ -360,9 +391,10 @@ def register(mcp: FastMCP) -> None:
                     "shot_id": shot_id,
                     "prompt": final_prompt,
                     "aspect_ratio": project.aspect_ratio,
-                    "resolution": "1K",
+                    "resolution": resolution,
                     "output_format": "png",
                     "num_images": 1,
+                    "camera_preset": resolved_camera,
                     "references": [[character_id, digest] for character_id, _, digest in refs],
                 }
             )
@@ -390,7 +422,7 @@ def register(mcp: FastMCP) -> None:
             arguments = {
                 "prompt": final_prompt,
                 "aspect_ratio": project.aspect_ratio,
-                "resolution": "1K",
+                "resolution": resolution,
                 "output_format": "png",
                 "num_images": 1,
             }
@@ -401,7 +433,7 @@ def register(mcp: FastMCP) -> None:
                 id=shot_id,
                 order=existing_shot.order if existing_shot else next_shot_order(project_id),
                 prompt=cleaned_prompt,
-                camera_preset=camera_preset,
+                camera_preset=resolved_camera,
                 character_ids=char_ids,
                 first_frame=None,
                 clip=None,
@@ -470,18 +502,24 @@ def register(mcp: FastMCP) -> None:
             duration = _check_duration(shot.duration_seconds)
             cleaned_prompt = _clean_prompt(shot.prompt)
             models = load_models()
-            if "video.i2v" not in models:
-                raise CostError("Model key 'video.i2v' is missing from models.toml. Restore the default video entry.")
-            spec = models["video.i2v"]
+            video_key = model_key_for(project.mode, "video")
+            if video_key not in models:
+                raise CostError(
+                    f"Model key {video_key!r} is missing from models.toml. Restore the default video entries."
+                )
+            spec = models[video_key]
+            motion_prompt = _compose_prompt(cleaned_prompt, shot.camera_preset, "motion")
             keyframe_digest = _file_digest(keyframe_path)
             input_hash = jobs.hash_payload(
                 {
                     "kind": "animate",
                     "endpoint": spec.endpoint,
                     "shot_id": shot_id,
-                    "prompt": cleaned_prompt,
+                    "prompt": motion_prompt,
                     "duration": str(duration),
                     "negative_prompt": DEFAULT_NEGATIVE_PROMPT,
+                    "image_field": spec.image_field,
+                    "options": spec.options,
                     "keyframe": keyframe_digest,
                 }
             )
@@ -510,12 +548,13 @@ def register(mcp: FastMCP) -> None:
                     f"Could not upload the keyframe for shot {shot_id!r}: {exc}. "
                     "Check the network and call animate_shot again. Nothing was submitted."
                 ) from exc
-            arguments = {
-                "prompt": cleaned_prompt,
-                "image_url": image_url,
+            arguments: dict[str, object] = {
+                "prompt": motion_prompt,
+                spec.image_field: image_url,
                 "duration": str(duration),
                 "negative_prompt": DEFAULT_NEGATIVE_PROMPT,
             }
+            arguments.update(spec.options)
             job, _ = await jobs.submit_job(
                 project_id=project_id,
                 job_type="animate",

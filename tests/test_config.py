@@ -18,6 +18,21 @@ def test_default_models_load_from_models_toml() -> None:
     assert models["image.keyframe"].price_usd == 0.15
     assert models["video.i2v"].price_usd == 0.07
 
+    assert models["image.keyframe_draft"].endpoint == "fal-ai/nano-banana-2/edit"
+    assert models["image.keyframe_draft"].price_usd == 0.08
+    assert models["image.keyframe_text_draft"].endpoint == "fal-ai/nano-banana-2"
+    assert models["image.character_draft"].endpoint == "fal-ai/nano-banana-2"
+    assert models["audio.voice_draft"].endpoint == "fal-ai/minimax/speech-2.8-turbo"
+    assert models["audio.voice_draft"].price_usd == 0.06
+
+    assert models["image.keyframe_high"].endpoint == "fal-ai/nano-banana-pro/edit"
+    assert models["image.keyframe_high"].resolution == "2K"
+    assert models["image.character_high"].resolution == "2K"
+    assert models["video.i2v_high"].endpoint == "fal-ai/kling-video/v2.6/pro/image-to-video"
+    assert models["video.i2v_high"].image_field == "start_image_url"
+    assert models["video.i2v_high"].options == {"generate_audio": False}
+    assert models["video.i2v_high"].price_usd == 0.07
+
 
 def test_home_uses_env_override(isolated_home: Path) -> None:
     assert config.get_home() == isolated_home

@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from openanimate import presets
 from openanimate.config import get_home
 from openanimate.models import Character, MusicTrack, Project, Shot
 
@@ -115,17 +116,21 @@ def _read_project(project_id: str, home: Path | None = None) -> Project:
 
 def create_project(
     title: str,
-    style: str,
+    style: str | None = None,
     aspect_ratio: str = "9:16",
     spending_limit_usd: float = 10.0,
+    style_preset: str | None = None,
+    mode: str = "standard",
     home: Path | None = None,
 ) -> Project:
     if not isinstance(title, str) or not title.strip():
         raise InvalidProjectInput("Title must not be empty. Give the project a short working title.")
     if len(title.strip()) > MAX_TITLE_LENGTH:
         raise InvalidProjectInput(f"Title is too long. Keep it at or below {MAX_TITLE_LENGTH} characters.")
-    if not isinstance(style, str) or not style.strip():
-        raise InvalidProjectInput("Style must not be empty. Describe the look, for example 'watercolor storybook'.")
+    try:
+        resolved_style = presets.resolve_style(style, style_preset)
+    except ValueError as exc:
+        raise InvalidProjectInput(str(exc)) from exc
     if not isinstance(spending_limit_usd, (int, float)) or not math.isfinite(spending_limit_usd) or spending_limit_usd <= 0:
         raise InvalidProjectInput("spending_limit_usd must be a positive number, for example 10.0.")
 
@@ -133,14 +138,16 @@ def create_project(
         project = Project(
             id=f"{_slugify(title)}-{uuid.uuid4().hex[:6]}",
             title=title.strip(),
-            style=style.strip(),
+            style=resolved_style,
             aspect_ratio=aspect_ratio,
             spending_limit_usd=float(spending_limit_usd),
+            mode=mode,
             created_at=_now(),
         )
     except ValueError as exc:
         raise InvalidProjectInput(
-            f"Invalid project settings ({exc}). aspect_ratio must be one of 9:16, 16:9, 1:1, 4:5."
+            f"Invalid project settings ({exc}). aspect_ratio must be one of 9:16, 16:9, 1:1, 4:5; "
+            "mode must be one of draft, standard, high."
         ) from exc
 
     directory = project_dir(project.id, home)
