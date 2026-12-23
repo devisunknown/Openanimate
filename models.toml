@@ -1,0 +1,38 @@
+[defaults]
+mode = "standard"
+
+[models.image.keyframe]
+provider = "fal"
+endpoint = "fal-ai/nano-banana-pro/edit"
+price_usd = 0.15
+unit = "image"
+
+[models.image.keyframe_budget]
+provider = "fal"
+endpoint = "fal-ai/nano-banana-2/edit"
+price_usd = 0.08
+unit = "image"
+
+[models.video.i2v]
+provider = "fal"
+endpoint = "fal-ai/kling-video/v2.5-turbo/pro/image-to-video"
+price_usd = 0.07
+unit = "second"
+
+[models.audio.voice]
+provider = "fal"
+endpoint = "fal-ai/minimax/speech-2.8-hd"
+price_usd = 0.10
+unit = "1000_characters"
+
+[models.audio.voice_budget]
+provider = "fal"
+endpoint = "fal-ai/kokoro/american-english"
+price_usd = 0.02
+unit = "1000_characters"
+
+[models.audio.music]
+provider = "fal"
+endpoint = "fal-ai/minimax-music/v2"
+price_usd = 0.03
+unit = "generation"
