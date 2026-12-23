@@ -1,0 +1,456 @@
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import os
+from decimal import Decimal
+from pathlib import Path
+from typing import Annotated
+
+from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
+from fastmcp.tools import ToolResult
+from fastmcp.utilities.types import Image
+from mcp.types import TextContent
+from pydantic import Field
+
+from openanimate import jobs
+from openanimate.config import load_models
+from openanimate.costs import CostError, estimate_cost as estimate_cost_impl
+from openanimate.models import (
+    AnimateResult,
+    CameraPreset,
+    CostEstimate,
+    Job,
+    KeyframeResult,
+    Shot,
+)
+from openanimate.projects import (
+    InvalidProjectInput,
+    ProjectError,
+    ProjectNotFound,
+    get_character,
+    get_project,
+    get_shot,
+    next_shot_order,
+    resolve_inside,
+    upsert_shot,
+    validate_shot_id,
+)
+from openanimate.providers import get_provider
+from openanimate.providers.base import Provider, ProviderError, with_retry
+
+logger = logging.getLogger(__name__)
+
+MAX_PROMPT_CHARS = 2500
+SUPPORTED_DURATIONS = (5, 10)
+DEFAULT_NEGATIVE_PROMPT = "blur, distort, and low quality"
+TERMINAL_STATUSES = ("completed", "failed", "cancelled")
+
+
+def _with_style(prompt: str, style: str) -> str:
+    return f"{prompt.strip()} Visual style: {style.strip()}."
+
+
+def _clean_prompt(prompt: str) -> str:
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise InvalidProjectInput("Prompt must not be empty. Describe the shot in one or two sentences.")
+    cleaned = prompt.strip()
+    if len(cleaned) > MAX_PROMPT_CHARS:
+        raise InvalidProjectInput(
+            f"Prompt is too long ({len(cleaned)} characters). Keep it at or below {MAX_PROMPT_CHARS} characters."
+        )
+    return cleaned
+
+
+def _file_digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _check_duration(duration_seconds: float) -> int:
+    if duration_seconds not in SUPPORTED_DURATIONS:
+        raise InvalidProjectInput(
+            f"duration_seconds must be one of {list(SUPPORTED_DURATIONS)}. Kling 2.5 Turbo Pro supports 5 or 10 second clips."
+        )
+    return int(duration_seconds)
+
+
+def _character_refs(project_id: str, character_ids: list[str]) -> list[tuple[str, Path, str]]:
+    refs: list[tuple[str, Path, str]] = []
+    for character_id in character_ids:
+        character = get_character(project_id, character_id)
+        if character is None:
+            raise InvalidProjectInput(
+                f"Character {character_id!r} was not found in project {project_id!r}. "
+                "Create it with create_character first, or remove it from character_ids."
+            )
+        if not character.reference_images:
+            raise InvalidProjectInput(
+                f"Character {character_id!r} has no reference images. Generate references with create_character "
+                "or remove it from character_ids."
+            )
+        for relative_path in character.reference_images:
+            path = resolve_inside(project_id, relative_path)
+            if not path.is_file():
+                raise ProjectError(
+                    f"Reference image {relative_path!r} for character {character_id!r} is missing. "
+                    "Regenerate the character references or remove it from character_ids."
+                )
+            refs.append((character_id, path, _file_digest(path)))
+    return refs
+
+
+async def _wait_for_job(job_id: str, provider: Provider) -> Job:
+    timeout = float(os.environ.get("OPENANIMATE_KEYFRAME_TIMEOUT", "300"))
+    interval = float(os.environ.get("OPENANIMATE_POLL_INTERVAL", "2"))
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while True:
+        job = await jobs.get_job(job_id, provider)
+        if job.status in TERMINAL_STATUSES:
+            return job
+        if loop.time() >= deadline:
+            raise jobs.JobError(
+                f"Job {job.id} is still {job.status}. Do not submit it again. "
+                f"Call get_job with job_id {job.id!r} to check it later."
+            )
+        await asyncio.sleep(interval)
+
+
+def _keyframe_tool_result(
+    project_id: str,
+    shot: Shot,
+    job: Job,
+    deduplicated: bool,
+    cost_usd: float,
+) -> ToolResult:
+    if job.status == "failed":
+        raise ToolError(
+            f"Keyframe job {job.id} failed: {job.error or 'unknown provider error'}. "
+            "Call generate_keyframe with regenerate=True to submit a new paid job."
+        )
+    if job.status == "cancelled":
+        raise ToolError(f"Keyframe job {job.id} was cancelled. Call generate_keyframe again to start a new one.")
+    if job.status != "completed" or not job.output_path:
+        raise ToolError(
+            f"Keyframe job {job.id} is {job.status}. Call get_job with job_id {job.id!r} to check it later."
+        )
+    image_path = job.output_path
+    if not Path(image_path).is_file():
+        raise ToolError(
+            f"Keyframe file for job {job.id} is missing at {image_path}. "
+            f"Call get_job with job_id {job.id!r} to refresh it, or generate_keyframe with regenerate=True."
+        )
+    result = KeyframeResult(
+        project_id=project_id,
+        shot=shot,
+        job=job,
+        image_path=image_path,
+        deduplicated=deduplicated,
+        cost_usd=cost_usd,
+    )
+    message = (
+        f"Keyframe saved to {image_path}. "
+        f"Next: call animate_shot with project_id {project_id!r} and shot_id {shot.id!r}."
+    )
+    return ToolResult(
+        content=[Image(path=image_path), TextContent(type="text", text=message)],
+        structured_content=result.model_dump(mode="json"),
+    )
+
+
+def register(mcp: FastMCP) -> None:
+    @mcp.tool
+    def estimate_cost(
+        project_id: Annotated[str, Field(description="Project ID from list_projects.")],
+        shot_id: Annotated[str | None, Field(description="Price one shot. Omit to price the whole project.")] = None,
+        duration_seconds: Annotated[
+            int, Field(description="Clip length to price when the project has no shots yet. Use 5 or 10.")
+        ] = 5,
+        include_keyframe: Annotated[bool, Field(description="Include one keyframe per shot.")] = True,
+        include_animation: Annotated[bool, Field(description="Include image-to-video for each shot.")] = True,
+        include_voice: Annotated[bool, Field(description="Include a voice track line.")] = False,
+        voice_characters: Annotated[
+            int, Field(description="Number of narration characters to price when include_voice is true.")
+        ] = 0,
+        include_music: Annotated[bool, Field(description="Include one music track.")] = False,
+    ) -> CostEstimate:
+        """Estimate the cost in USD of a shot or a whole project before spending money.
+
+        Uses the prices in models.toml and counts money already spent plus estimates reserved by pending jobs.
+        This tool submits nothing. If within_budget is false, reduce the scope or create a project with a higher limit.
+        """
+        try:
+            return estimate_cost_impl(
+                project_id=project_id,
+                shot_id=shot_id,
+                duration_seconds=float(duration_seconds),
+                include_keyframe=include_keyframe,
+                include_animation=include_animation,
+                include_voice=include_voice,
+                voice_characters=voice_characters,
+                include_music=include_music,
+            )
+        except (ProjectError, CostError) as exc:
+            raise ToolError(str(exc)) from exc
+
+    @mcp.tool(output_schema=KeyframeResult.model_json_schema())
+    async def generate_keyframe(
+        project_id: Annotated[str, Field(description="Project ID from list_projects.")],
+        shot_id: Annotated[str, Field(description="Shot ID, for example 'shot-01'. Reuse it in animate_shot.")],
+        prompt: Annotated[str, Field(description="What the first frame shows. Add camera and lighting details.")],
+        duration_seconds: Annotated[int, Field(description="Planned clip length: 5 or 10 seconds.")] = 5,
+        camera_preset: Annotated[CameraPreset, Field(description="Camera move preset saved on the shot.")] = "static",
+        character_ids: Annotated[
+            list[str] | None,
+            Field(description="Character IDs whose reference images keep faces and outfits the same."),
+        ] = None,
+        regenerate: Annotated[
+            bool,
+            Field(description="Set true to pay for a new keyframe even if this exact input was generated before."),
+        ] = False,
+    ) -> ToolResult:
+        """Generate the first frame of a shot, save it in the project, and return the image to view.
+
+        Uses character reference images when character_ids is set. Cost is $0.15 per image with the default model.
+        The same input is never submitted twice unless regenerate is true; a repeat returns the saved image.
+        Next step: review the image with the user, then call animate_shot with the same shot_id.
+        """
+        try:
+            project = get_project(project_id)
+            validate_shot_id(shot_id)
+            cleaned_prompt = _clean_prompt(prompt)
+            duration = _check_duration(duration_seconds)
+            existing_shot = get_shot(project_id, shot_id)
+            char_ids = list(character_ids) if character_ids is not None else (
+                existing_shot.character_ids if existing_shot else []
+            )
+            refs = _character_refs(project_id, char_ids)
+            models = load_models()
+            model_key = "image.keyframe" if refs else "image.keyframe_text"
+            if model_key not in models:
+                raise CostError(
+                    f"Model key {model_key!r} is missing from models.toml. Restore the default keyframe entries."
+                )
+            spec = models[model_key]
+            final_prompt = _with_style(cleaned_prompt, project.style)
+            input_hash = jobs.hash_payload(
+                {
+                    "kind": "keyframe",
+                    "endpoint": spec.endpoint,
+                    "shot_id": shot_id,
+                    "prompt": final_prompt,
+                    "aspect_ratio": project.aspect_ratio,
+                    "resolution": "1K",
+                    "output_format": "png",
+                    "num_images": 1,
+                    "references": [[character_id, digest] for character_id, _, digest in refs],
+                }
+            )
+            provider = get_provider()
+            existing_job = jobs.find_existing_job(project_id, "keyframe", input_hash)
+            if existing_job is not None and not regenerate:
+                job = await _wait_for_job(existing_job.id, provider)
+                shot = get_shot(project_id, shot_id)
+                if shot is None:
+                    raise jobs.JobError(
+                        f"Shot {shot_id!r} is missing from the storyboard. Call generate_keyframe with regenerate=True."
+                    )
+                return _keyframe_tool_result(project_id, shot, job, deduplicated=True, cost_usd=0.0)
+
+            cost_usd = round(Decimal(str(spec.price_usd)), 4)
+            jobs.ensure_budget(project, float(cost_usd))
+            try:
+                uploaded_urls = [await with_retry(lambda p=path: provider.upload(p)) for _, path, _ in refs]
+            except Exception as exc:
+                raise jobs.JobError(
+                    f"Could not upload character reference images: {exc}. "
+                    "Check the network and call generate_keyframe again. Nothing was submitted."
+                ) from exc
+
+            arguments = {
+                "prompt": final_prompt,
+                "aspect_ratio": project.aspect_ratio,
+                "resolution": "1K",
+                "output_format": "png",
+                "num_images": 1,
+            }
+            if refs:
+                arguments["image_urls"] = uploaded_urls
+
+            shot = Shot(
+                id=shot_id,
+                order=existing_shot.order if existing_shot else next_shot_order(project_id),
+                prompt=cleaned_prompt,
+                camera_preset=camera_preset,
+                character_ids=char_ids,
+                first_frame=None,
+                clip=None,
+                duration_seconds=float(duration),
+                status="planned",
+            )
+            upsert_shot(project_id, shot)
+            submitted, _ = await jobs.submit_job(
+                project_id=project_id,
+                job_type="keyframe",
+                target_id=shot_id,
+                endpoint=spec.endpoint,
+                arguments=arguments,
+                input_hash=input_hash,
+                estimated_cost_usd=float(cost_usd),
+                provider=provider,
+                regenerate=True,
+                project=project,
+            )
+            job = await _wait_for_job(submitted.id, provider)
+            shot = get_shot(project_id, shot_id)
+            if shot is None:
+                raise jobs.JobError(
+                    f"Shot {shot_id!r} disappeared from the storyboard. Call generate_keyframe with regenerate=True."
+                )
+            return _keyframe_tool_result(project_id, shot, job, deduplicated=False, cost_usd=float(cost_usd))
+        except ToolError:
+            raise
+        except (ProjectError, CostError, jobs.JobError, ProviderError) as exc:
+            raise ToolError(str(exc)) from exc
+
+    @mcp.tool
+    async def animate_shot(
+        project_id: Annotated[str, Field(description="Project ID from list_projects.")],
+        shot_id: Annotated[str, Field(description="Shot ID that already has a keyframe from generate_keyframe.")],
+        regenerate: Annotated[
+            bool,
+            Field(description="Set true to pay for a new clip even if this exact input was animated before."),
+        ] = False,
+    ) -> AnimateResult:
+        """Turn a shot keyframe into a video clip. Returns a job_id at once; it does not wait.
+
+        Cost is $0.35 for a 5-second clip and $0.70 for 10 seconds with the default model.
+        If the same input was submitted before, the old job is returned and no new paid request is made.
+        Next step: call get_job with job_id about every 5 to 10 seconds until status is completed.
+        """
+        try:
+            project = get_project(project_id)
+            validate_shot_id(shot_id)
+            shot = get_shot(project_id, shot_id)
+            if shot is None:
+                raise InvalidProjectInput(
+                    f"Shot {shot_id!r} was not found in project {project_id!r}. "
+                    "Call generate_keyframe with that shot_id first."
+                )
+            if not shot.first_frame:
+                raise InvalidProjectInput(
+                    f"Shot {shot_id!r} has no keyframe yet. Call generate_keyframe with that shot_id first."
+                )
+            keyframe_path = resolve_inside(project_id, shot.first_frame)
+            if not keyframe_path.is_file():
+                raise ProjectError(
+                    f"Keyframe file {shot.first_frame!r} for shot {shot_id!r} is missing. "
+                    "Call generate_keyframe with regenerate=True first."
+                )
+            duration = _check_duration(shot.duration_seconds)
+            cleaned_prompt = _clean_prompt(shot.prompt)
+            models = load_models()
+            if "video.i2v" not in models:
+                raise CostError("Model key 'video.i2v' is missing from models.toml. Restore the default video entry.")
+            spec = models["video.i2v"]
+            keyframe_digest = _file_digest(keyframe_path)
+            input_hash = jobs.hash_payload(
+                {
+                    "kind": "animate",
+                    "endpoint": spec.endpoint,
+                    "shot_id": shot_id,
+                    "prompt": cleaned_prompt,
+                    "duration": str(duration),
+                    "negative_prompt": DEFAULT_NEGATIVE_PROMPT,
+                    "keyframe": keyframe_digest,
+                }
+            )
+            provider = get_provider()
+            existing_job = jobs.find_existing_job(project_id, "animate", input_hash)
+            if existing_job is not None and not regenerate:
+                return AnimateResult(
+                    project_id=project_id,
+                    job=existing_job,
+                    deduplicated=True,
+                    cost_usd=0.0,
+                    next_step=(
+                        f"Job {existing_job.id} was already submitted for these inputs and cost $0.00 now. "
+                        f"Call get_job with job_id {existing_job.id!r} to track it. "
+                        "Set regenerate=True only if you want to pay for a new clip."
+                    ),
+                )
+
+            cost_usd = float(Decimal(str(spec.price_usd)) * Decimal(duration))
+            cost_usd = round(cost_usd, 4)
+            jobs.ensure_budget(project, cost_usd)
+            try:
+                image_url = await with_retry(lambda: provider.upload(keyframe_path))
+            except Exception as exc:
+                raise jobs.JobError(
+                    f"Could not upload the keyframe for shot {shot_id!r}: {exc}. "
+                    "Check the network and call animate_shot again. Nothing was submitted."
+                ) from exc
+            arguments = {
+                "prompt": cleaned_prompt,
+                "image_url": image_url,
+                "duration": str(duration),
+                "negative_prompt": DEFAULT_NEGATIVE_PROMPT,
+            }
+            job, _ = await jobs.submit_job(
+                project_id=project_id,
+                job_type="animate",
+                target_id=shot_id,
+                endpoint=spec.endpoint,
+                arguments=arguments,
+                input_hash=input_hash,
+                estimated_cost_usd=cost_usd,
+                provider=provider,
+                regenerate=True,
+                project=project,
+            )
+            return AnimateResult(
+                project_id=project_id,
+                job=job,
+                deduplicated=False,
+                cost_usd=cost_usd,
+                next_step=(
+                    f"Job {job.id} is {job.status}. Call get_job with job_id {job.id!r} every 5 to 10 seconds. "
+                    "Do not submit it again; get_job downloads the clip when it is ready."
+                ),
+            )
+        except ToolError:
+            raise
+        except (ProjectError, CostError, jobs.JobError, ProviderError) as exc:
+            raise ToolError(str(exc)) from exc
+
+    @mcp.tool
+    async def get_job(
+        job_id: Annotated[str, Field(description="Job ID returned by animate_shot or generate_keyframe.")],
+    ) -> Job:
+        """Check one job and update it. Downloads the output file when the provider is done.
+
+        Call this after a server restart with the saved job_id to resume a pending job using its saved provider request id.
+        If the job is pending, call again later. If status is completed, output_path points to the saved file.
+        """
+        try:
+            provider = get_provider()
+            return await jobs.get_job(job_id, provider)
+        except (ProjectError, jobs.JobError, ProviderError) as exc:
+            raise ToolError(str(exc)) from exc
+
+    @mcp.tool
+    async def cancel_job(
+        job_id: Annotated[str, Field(description="Job ID returned by animate_shot or generate_keyframe.")],
+    ) -> Job:
+        """Stop a pending job at the provider and release its reserved budget.
+
+        If the clip is already running, the provider may still finish and charge it. Check with get_job.
+        A completed job cannot be cancelled; use its output file or submit a new job with regenerate=True.
+        """
+        try:
+            provider = get_provider()
+            return await jobs.cancel_job(job_id, provider)
+        except (ProjectError, jobs.JobError, ProviderError) as exc:
+            raise ToolError(str(exc)) from exc

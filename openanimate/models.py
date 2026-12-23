@@ -53,6 +53,8 @@ class Job(BaseModel):
     estimated_cost_usd: float = 0.0
     output_path: str | None = None
     error: str | None = None
+    endpoint: str | None = None
+    target_id: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -64,3 +66,41 @@ class ModelSpec(BaseModel):
     endpoint: str
     price_usd: float = Field(ge=0)
     unit: str
+
+
+class CostItem(BaseModel):
+    label: str
+    model_key: str
+    endpoint: str
+    quantity: float
+    unit: str
+    unit_price_usd: float
+    total_usd: float
+
+
+class CostEstimate(BaseModel):
+    project_id: str
+    items: list[CostItem]
+    total_usd: float
+    spent_usd: float
+    reserved_usd: float
+    remaining_usd: float
+    spending_limit_usd: float
+    within_budget: bool
+
+
+class KeyframeResult(BaseModel):
+    project_id: str
+    shot: Shot
+    job: Job
+    image_path: str
+    deduplicated: bool
+    cost_usd: float
+
+
+class AnimateResult(BaseModel):
+    project_id: str
+    job: Job
+    deduplicated: bool
+    cost_usd: float
+    next_step: str

@@ -7,6 +7,12 @@ endpoint = "fal-ai/nano-banana-pro/edit"
 price_usd = 0.15
 unit = "image"
 
+[models.image.keyframe_text]
+provider = "fal"
+endpoint = "fal-ai/nano-banana-pro"
+price_usd = 0.15
+unit = "image"
+
 [models.image.keyframe_budget]
 provider = "fal"
 endpoint = "fal-ai/nano-banana-2/edit"

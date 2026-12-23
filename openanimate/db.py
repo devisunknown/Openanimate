@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     estimated_cost_usd REAL NOT NULL DEFAULT 0,
     output_path TEXT,
     error TEXT,
+    endpoint TEXT,
+    target_id TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -32,6 +34,8 @@ CREATE TABLE IF NOT EXISTS spending (
 CREATE INDEX IF NOT EXISTS idx_spending_project ON spending (project_id);
 """
 
+JOB_EXTRA_COLUMNS = {"endpoint": "TEXT", "target_id": "TEXT"}
+
 
 def connect(db_path: Path | None = None) -> sqlite3.Connection:
     path = db_path or get_db_path()
@@ -45,4 +49,8 @@ def connect(db_path: Path | None = None) -> sqlite3.Connection:
 
 def init_db(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
+    for name, column_type in JOB_EXTRA_COLUMNS.items():
+        if name not in existing:
+            conn.execute(f"ALTER TABLE jobs ADD COLUMN {name} {column_type}")
     conn.commit()

@@ -13,7 +13,16 @@ def _data(result):
 async def test_tools_are_listed_with_schemas(mcp_client) -> None:
     tools = await mcp_client.list_tools()
     by_name = {tool.name: tool for tool in tools}
-    assert set(by_name) == {"create_project", "get_project", "list_projects"}
+    assert set(by_name) == {
+        "create_project",
+        "get_project",
+        "list_projects",
+        "estimate_cost",
+        "generate_keyframe",
+        "animate_shot",
+        "get_job",
+        "cancel_job",
+    }
     for tool in tools:
         assert tool.description
         assert tool.input_schema["type"] == "object"

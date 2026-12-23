@@ -12,11 +12,13 @@ from pathlib import Path
 from typing import Any
 
 from openanimate.config import get_home
-from openanimate.models import Project
+from openanimate.models import Character, Project, Shot
 
 logger = logging.getLogger(__name__)
 
 ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+SHOT_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+CHARACTER_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 PROJECT_SUBDIRS = ("characters", "shots", "audio", "exports")
 MAX_TITLE_LENGTH = 120
 
@@ -60,6 +62,22 @@ def project_dir(project_id: str, home: Path | None = None) -> Path:
             f"Project id {project_id!r} points outside the OpenAnimate folder. Use list_projects to see valid IDs."
         )
     return path
+
+
+def validate_shot_id(shot_id: str) -> str:
+    if not isinstance(shot_id, str) or not SHOT_ID_PATTERN.match(shot_id):
+        raise InvalidProjectInput(
+            f"Invalid shot id {shot_id!r}. Use lowercase letters, digits, '-' or '_', for example 'shot-01'."
+        )
+    return shot_id
+
+
+def validate_character_id(character_id: str) -> str:
+    if not isinstance(character_id, str) or not CHARACTER_ID_PATTERN.match(character_id):
+        raise InvalidProjectInput(
+            f"Invalid character id {character_id!r}. Use lowercase letters, digits, '-' or '_', for example 'hero'."
+        )
+    return character_id
 
 
 def resolve_inside(project_id: str, relative_path: str | Path, home: Path | None = None) -> Path:
@@ -152,3 +170,70 @@ def list_projects(home: Path | None = None) -> list[Project]:
             logger.warning("Skipping project folder %s: %s", entry.name, exc)
     projects.sort(key=lambda item: item.created_at, reverse=True)
     return projects
+
+
+def _storyboard_path(project_id: str, home: Path | None = None) -> Path:
+    return project_dir(project_id, home) / "storyboard.json"
+
+
+def load_shots(project_id: str, home: Path | None = None) -> list[Shot]:
+    path = _storyboard_path(project_id, home)
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        shots = [Shot.model_validate(item) for item in data.get("shots", [])]
+    except (OSError, ValueError) as exc:
+        raise ProjectError(
+            f"storyboard.json for project {project_id!r} is broken ({exc}). Restore the file or create a new storyboard."
+        ) from exc
+    shots.sort(key=lambda item: item.order)
+    return shots
+
+
+def save_shots(project_id: str, shots: list[Shot], home: Path | None = None) -> None:
+    ordered = sorted(shots, key=lambda item: item.order)
+    _write_json_atomic(
+        _storyboard_path(project_id, home),
+        {"shots": [shot.model_dump(mode="json") for shot in ordered]},
+    )
+
+
+def get_shot(project_id: str, shot_id: str, home: Path | None = None) -> Shot | None:
+    validate_shot_id(shot_id)
+    for shot in load_shots(project_id, home):
+        if shot.id == shot_id:
+            return shot
+    return None
+
+
+def next_shot_order(project_id: str, home: Path | None = None) -> int:
+    shots = load_shots(project_id, home)
+    return max((shot.order for shot in shots), default=0) + 1
+
+
+def upsert_shot(project_id: str, shot: Shot, home: Path | None = None) -> Shot:
+    shots = load_shots(project_id, home)
+    replaced = False
+    for index, existing in enumerate(shots):
+        if existing.id == shot.id:
+            shots[index] = shot
+            replaced = True
+            break
+    if not replaced:
+        shots.append(shot)
+    save_shots(project_id, shots, home)
+    return shot
+
+
+def get_character(project_id: str, character_id: str, home: Path | None = None) -> Character | None:
+    validate_character_id(character_id)
+    path = project_dir(project_id, home) / "characters" / f"{character_id}.json"
+    if not path.is_file():
+        return None
+    try:
+        return Character.model_validate(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError) as exc:
+        raise ProjectError(
+            f"Character {character_id!r} file is broken ({exc}). Recreate the character or remove it from character_ids."
+        ) from exc
