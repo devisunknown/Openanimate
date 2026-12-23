@@ -237,3 +237,29 @@ def get_character(project_id: str, character_id: str, home: Path | None = None) 
         raise ProjectError(
             f"Character {character_id!r} file is broken ({exc}). Recreate the character or remove it from character_ids."
         ) from exc
+
+
+def save_character(project_id: str, character: Character, home: Path | None = None) -> Character:
+    validate_character_id(character.id)
+    path = project_dir(project_id, home) / "characters" / f"{character.id}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write_json_atomic(path, character.model_dump(mode="json"))
+    return character
+
+
+def list_characters(project_id: str, home: Path | None = None) -> list[Character]:
+    directory = project_dir(project_id, home) / "characters"
+    if not directory.is_dir():
+        return []
+    characters: list[Character] = []
+    for path in sorted(directory.glob("*.json")):
+        if not CHARACTER_ID_PATTERN.match(path.stem):
+            continue
+        try:
+            character = get_character(project_id, path.stem, home)
+        except ProjectError as exc:
+            logger.warning("Skipping character file %s: %s", path.name, exc)
+            continue
+        if character is not None:
+            characters.append(character)
+    return characters

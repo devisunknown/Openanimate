@@ -104,3 +104,28 @@ class AnimateResult(BaseModel):
     deduplicated: bool
     cost_usd: float
     next_step: str
+
+
+class CharacterResult(BaseModel):
+    project_id: str
+    character: Character
+    job: Job
+    image_paths: list[str]
+    deduplicated: bool
+    cost_usd: float
+
+
+class StoryboardShotInput(BaseModel):
+    id: str
+    order: int = Field(ge=1)
+    prompt: str
+    duration_seconds: int = 5
+    camera_preset: CameraPreset = "static"
+    character_ids: list[str] = Field(default_factory=list)
+
+
+class StoryboardResult(BaseModel):
+    project_id: str
+    shots: list[Shot]
+    total_duration_seconds: float
+    estimated_cost_usd: float

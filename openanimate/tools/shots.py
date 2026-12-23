@@ -25,6 +25,8 @@ from openanimate.models import (
     Job,
     KeyframeResult,
     Shot,
+    StoryboardResult,
+    StoryboardShotInput,
 )
 from openanimate.projects import (
     InvalidProjectInput,
@@ -33,8 +35,11 @@ from openanimate.projects import (
     get_character,
     get_project,
     get_shot,
+    list_characters,
+    load_shots,
     next_shot_order,
     resolve_inside,
+    save_shots,
     upsert_shot,
     validate_shot_id,
 )
@@ -161,6 +166,105 @@ def _keyframe_tool_result(
 
 
 def register(mcp: FastMCP) -> None:
+    @mcp.tool
+    def save_storyboard(
+        project_id: Annotated[str, Field(description="Project ID from list_projects.")],
+        shots: Annotated[
+            list[StoryboardShotInput],
+            Field(description="Ordered shot list. Each shot needs a unique id, order, prompt, duration and optional character_ids."),
+        ],
+    ) -> StoryboardResult:
+        """Validate and save the ordered shot list for a project. Replaces the old storyboard.
+
+        Checks unique shot ids and orders, prompts, 5 or 10 second durations, and that every character_id exists.
+        Existing keyframes and clips are kept when a shot's prompt, duration, camera_preset and character_ids stay the same.
+        Returns total duration and the estimated cost for keyframes and clips.
+        Next step: call estimate_cost, then generate_keyframe for every shot and review all keyframes with the user before animating.
+        """
+        try:
+            get_project(project_id)
+            if not shots:
+                raise InvalidProjectInput(
+                    "Storyboard needs at least one shot. Add shots with id, order, prompt and duration_seconds."
+                )
+            if len(shots) > 100:
+                raise InvalidProjectInput("Storyboard has more than 100 shots. Split it into smaller projects.")
+
+            existing_by_id = {item.id: item for item in load_shots(project_id)}
+            known_characters = {item.id for item in list_characters(project_id)}
+            seen_ids: set[str] = set()
+            seen_orders: set[int] = set()
+            new_shots: list[Shot] = []
+
+            for item in shots:
+                validate_shot_id(item.id)
+                if item.id in seen_ids:
+                    raise InvalidProjectInput(
+                        f"Duplicate shot id {item.id!r}. Each shot needs a unique id, for example 'shot-01' and 'shot-02'."
+                    )
+                seen_ids.add(item.id)
+                if item.order in seen_orders:
+                    raise InvalidProjectInput(
+                        f"Duplicate order {item.order} for shot {item.id!r}. Give each shot a unique order starting at 1."
+                    )
+                seen_orders.add(item.order)
+                cleaned_prompt = _clean_prompt(item.prompt)
+                duration = _check_duration(float(item.duration_seconds))
+                missing = [character_id for character_id in item.character_ids if character_id not in known_characters]
+                if missing:
+                    raise InvalidProjectInput(
+                        f"Unknown character id(s) {missing} in shot {item.id!r}. "
+                        "Create each character with create_character first, or remove it from character_ids."
+                    )
+
+                existing = existing_by_id.get(item.id)
+                same_media_inputs = (
+                    existing is not None
+                    and existing.prompt == cleaned_prompt
+                    and existing.camera_preset == item.camera_preset
+                    and existing.character_ids == list(item.character_ids)
+                    and existing.duration_seconds == float(duration)
+                )
+                first_frame: str | None = None
+                clip: str | None = None
+                status = "planned"
+                if same_media_inputs and existing is not None:
+                    if existing.first_frame and resolve_inside(project_id, existing.first_frame).is_file():
+                        first_frame = existing.first_frame
+                    if existing.clip and resolve_inside(project_id, existing.clip).is_file():
+                        clip = existing.clip
+                    if first_frame and clip:
+                        status = "animated"
+                    elif first_frame:
+                        status = "keyframe_ready"
+                new_shots.append(
+                    Shot(
+                        id=item.id,
+                        order=item.order,
+                        prompt=cleaned_prompt,
+                        camera_preset=item.camera_preset,
+                        character_ids=list(item.character_ids),
+                        first_frame=first_frame,
+                        clip=clip,
+                        duration_seconds=float(duration),
+                        status=status,
+                    )
+                )
+
+            new_shots.sort(key=lambda shot: shot.order)
+            save_shots(project_id, new_shots)
+            estimate = estimate_cost_impl(project_id)
+            return StoryboardResult(
+                project_id=project_id,
+                shots=new_shots,
+                total_duration_seconds=sum(shot.duration_seconds for shot in new_shots),
+                estimated_cost_usd=estimate.total_usd,
+            )
+        except ToolError:
+            raise
+        except (ProjectError, CostError) as exc:
+            raise ToolError(str(exc)) from exc
+
     @mcp.tool
     def estimate_cost(
         project_id: Annotated[str, Field(description="Project ID from list_projects.")],

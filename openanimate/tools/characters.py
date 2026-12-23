@@ -1,0 +1,249 @@
+from __future__ import annotations
+
+import logging
+import re
+import unicodedata
+from decimal import Decimal
+from pathlib import Path
+from typing import Annotated
+
+from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
+from fastmcp.tools import ToolResult
+from fastmcp.utilities.types import Image
+from mcp.types import TextContent
+from pydantic import Field
+
+from openanimate import jobs
+from openanimate.config import load_models
+from openanimate.costs import CostError
+from openanimate.models import Character, CharacterResult
+from openanimate.projects import (
+    InvalidProjectInput,
+    ProjectError,
+    get_character,
+    get_project,
+    project_dir,
+    save_character,
+    validate_character_id,
+)
+from openanimate.providers import get_provider
+from openanimate.providers.base import ProviderError
+from openanimate.tools.shots import _wait_for_job
+from openanimate.models import Job
+
+logger = logging.getLogger(__name__)
+
+MAX_NAME_CHARS = 80
+MAX_DESCRIPTION_CHARS = 1000
+MAX_PROMPT_CHARS = 2500
+MAX_REFERENCES = 4
+
+
+def _slugify(name: str) -> str:
+    normalized = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii")
+    slug = re.sub(r"[^a-z0-9]+", "-", normalized.lower()).strip("-")
+    slug = slug[:24].strip("-")
+    return slug or "character"
+
+
+def _resolve_character_id(project_id: str, name: str, description: str) -> str:
+    base = _slugify(name)
+    for index in range(1, 100):
+        candidate = base if index == 1 else f"{base}-{index}"
+        existing = get_character(project_id, candidate)
+        if existing is None:
+            return candidate
+        if existing.name == name and existing.description == description:
+            return candidate
+    raise InvalidProjectInput(
+        "Could not pick a free character id for this name. Pass character_id explicitly, for example 'hero-2'."
+    )
+
+
+def _validate_text(value: str, label: str, max_chars: int) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise InvalidProjectInput(f"{label} must not be empty. Describe the character in plain words.")
+    cleaned = value.strip()
+    if len(cleaned) > max_chars:
+        raise InvalidProjectInput(f"{label} is too long ({len(cleaned)} characters). Keep it at or below {max_chars} characters.")
+    return cleaned
+
+
+def _character_prompt(name: str, description: str, style: str) -> str:
+    prompt = (
+        f"Character reference image of {name}. {description} "
+        "Clear front view showing the full face, hair and outfit. "
+        "Plain neutral background, even soft studio lighting, no text. "
+        f"Visual style: {style}."
+    )
+    if len(prompt) > MAX_PROMPT_CHARS:
+        raise InvalidProjectInput(
+            f"Character description is too long for the image model ({len(prompt)} characters). "
+            f"Shorten it so the full prompt stays at or below {MAX_PROMPT_CHARS} characters."
+        )
+    return prompt
+
+
+def _character_tool_result(
+    project_id: str,
+    character: Character,
+    job: Job,
+    deduplicated: bool,
+    cost_usd: float,
+) -> ToolResult:
+    if job.status == "failed":
+        raise ToolError(
+            f"Character job {job.id} failed: {job.error or 'unknown provider error'}. "
+            "Call create_character with regenerate=True to submit a new paid job."
+        )
+    if job.status == "cancelled":
+        raise ToolError(f"Character job {job.id} was cancelled. Call create_character again to start a new one.")
+    if job.status != "completed":
+        raise ToolError(
+            f"Character job {job.id} is {job.status}. Call get_job with job_id {job.id!r} to check it later."
+        )
+    if not character.reference_images:
+        raise ToolError(
+            f"Character job {job.id} completed but no reference images were saved. "
+            f"Call get_job with job_id {job.id!r} to refresh it, or create_character with regenerate=True."
+        )
+    base = project_dir(project_id)
+    image_paths = [str(base / relative) for relative in character.reference_images]
+    missing = [path for path in image_paths if not Path(path).is_file()]
+    if missing:
+        raise ToolError(
+            f"Reference image files are missing: {missing}. "
+            f"Call get_job with job_id {job.id!r} to refresh them, or create_character with regenerate=True."
+        )
+    result = CharacterResult(
+        project_id=project_id,
+        character=character,
+        job=job,
+        image_paths=image_paths,
+        deduplicated=deduplicated,
+        cost_usd=cost_usd,
+    )
+    message = (
+        f"Character {character.id!r} has {len(image_paths)} reference image(s): {', '.join(image_paths)}. "
+        "Review them with the user. Next: call save_storyboard with "
+        f"character_ids ['{character.id}'], then generate_keyframe for each shot."
+    )
+    return ToolResult(
+        content=[Image(path=path) for path in image_paths] + [TextContent(type="text", text=message)],
+        structured_content=result.model_dump(mode="json"),
+    )
+
+
+def register(mcp: FastMCP) -> None:
+    @mcp.tool(output_schema=CharacterResult.model_json_schema())
+    async def create_character(
+        project_id: Annotated[str, Field(description="Project ID from list_projects.")],
+        name: Annotated[str, Field(description="Character name, for example 'Mira'.")],
+        description: Annotated[
+            str,
+            Field(description="What the character looks like: age, face, hair, clothes and colors."),
+        ],
+        character_id: Annotated[
+            str | None,
+            Field(description="Optional ID such as 'mira'. Leave empty to build one from the name."),
+        ] = None,
+        num_references: Annotated[
+            int,
+            Field(description="How many reference images to generate, from 1 to 4."),
+        ] = 1,
+        regenerate: Annotated[
+            bool,
+            Field(description="Set true to pay for new reference images even if this exact input was generated before."),
+        ] = False,
+    ) -> ToolResult:
+        """Generate and save reference images for a character, and return the images to view.
+
+        Cost is $0.15 per image: $0.15 for one reference, $0.30 for two, up to $0.60 for four.
+        The same input is never submitted twice unless regenerate is true; a repeat returns the saved images.
+        Review the images with the user. Next step: pass the returned character_id in save_storyboard and generate_keyframe.
+        """
+        try:
+            project = get_project(project_id)
+            clean_name = _validate_text(name, "Name", MAX_NAME_CHARS)
+            clean_description = _validate_text(description, "Description", MAX_DESCRIPTION_CHARS)
+            if not isinstance(num_references, int) or num_references < 1 or num_references > MAX_REFERENCES:
+                raise InvalidProjectInput(
+                    f"num_references must be between 1 and {MAX_REFERENCES}. Use 1 for one reference image."
+                )
+            if character_id is not None:
+                resolved_id = validate_character_id(character_id)
+            else:
+                resolved_id = _resolve_character_id(project_id, clean_name, clean_description)
+
+            models = load_models()
+            if "image.character" not in models:
+                raise CostError(
+                    "Model key 'image.character' is missing from models.toml. Restore the default character entry."
+                )
+            spec = models["image.character"]
+            prompt = _character_prompt(clean_name, clean_description, project.style)
+            input_hash = jobs.hash_payload(
+                {
+                    "kind": "character",
+                    "endpoint": spec.endpoint,
+                    "character_id": resolved_id,
+                    "name": clean_name,
+                    "description": clean_description,
+                    "style": project.style,
+                    "aspect_ratio": project.aspect_ratio,
+                    "resolution": "1K",
+                    "output_format": "png",
+                    "num_images": num_references,
+                }
+            )
+            provider = get_provider()
+            existing_job = jobs.find_existing_job(project_id, "character", input_hash)
+            if existing_job is not None and not regenerate:
+                job = await _wait_for_job(existing_job.id, provider)
+                character = get_character(project_id, resolved_id)
+                if character is None:
+                    raise jobs.JobError(
+                        f"Character {resolved_id!r} record is missing. Call create_character with regenerate=True."
+                    )
+                return _character_tool_result(project_id, character, job, deduplicated=True, cost_usd=0.0)
+
+            cost_usd = round(Decimal(str(spec.price_usd)) * num_references, 4)
+            jobs.ensure_budget(project, float(cost_usd))
+            character = Character(
+                id=resolved_id,
+                name=clean_name,
+                description=clean_description,
+                reference_images=[],
+            )
+            save_character(project_id, character)
+            arguments = {
+                "prompt": prompt,
+                "aspect_ratio": project.aspect_ratio,
+                "resolution": "1K",
+                "output_format": "png",
+                "num_images": num_references,
+            }
+            submitted, _ = await jobs.submit_job(
+                project_id=project_id,
+                job_type="character",
+                target_id=resolved_id,
+                endpoint=spec.endpoint,
+                arguments=arguments,
+                input_hash=input_hash,
+                estimated_cost_usd=float(cost_usd),
+                provider=provider,
+                regenerate=True,
+                project=project,
+            )
+            job = await _wait_for_job(submitted.id, provider)
+            character = get_character(project_id, resolved_id)
+            if character is None:
+                raise jobs.JobError(
+                    f"Character {resolved_id!r} record is missing. Call create_character with regenerate=True."
+                )
+            return _character_tool_result(project_id, character, job, deduplicated=False, cost_usd=float(cost_usd))
+        except ToolError:
+            raise
+        except (ProjectError, CostError, jobs.JobError, ProviderError) as exc:
+            raise ToolError(str(exc)) from exc

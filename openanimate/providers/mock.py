@@ -55,7 +55,14 @@ class MockProvider(Provider):
             )
         if self._is_video(entry["endpoint"]):
             return {"video": {"url": f"mock://video/{request_id}.mp4"}}
-        return {"images": [{"url": f"mock://image/{request_id}.png"}]}
+        count = 1
+        try:
+            count = max(1, int(entry["arguments"].get("num_images", 1)))
+        except (TypeError, ValueError):
+            count = 1
+        if count == 1:
+            return {"images": [{"url": f"mock://image/{request_id}.png"}]}
+        return {"images": [{"url": f"mock://image/{request_id}-{index}.png"} for index in range(1, count + 1)]}
 
     async def cancel(self, endpoint: str, request_id: str) -> None:
         entry = self._entry(endpoint, request_id)

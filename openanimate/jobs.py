@@ -13,10 +13,12 @@ from openanimate.db import connect
 from openanimate.models import Job, Project, Shot
 from openanimate.projects import (
     ProjectError,
+    get_character,
     get_project,
     load_shots,
     project_dir,
     resolve_inside,
+    save_character,
     save_shots,
 )
 from openanimate.providers.base import Provider, ProviderError, with_retry
@@ -227,32 +229,56 @@ async def submit_job(
     return public_job(submitted), True
 
 
-def _extract_output_url(job_type: str, result: dict[str, Any]) -> str | None:
+def _extract_output_urls(job_type: str, result: dict[str, Any]) -> list[str]:
     try:
         if job_type == "keyframe":
             images = result.get("images") or []
-            if images and isinstance(images[0], dict):
-                return images[0].get("url")
-            return None
+            if images and isinstance(images[0], dict) and images[0].get("url"):
+                return [images[0]["url"]]
+            return []
+        if job_type == "character":
+            images = result.get("images") or []
+            urls = [item["url"] for item in images if isinstance(item, dict) and item.get("url")]
+            return urls
         if job_type == "animate":
             video = result.get("video")
-            if isinstance(video, dict):
-                return video.get("url")
-            return None
-    except (AttributeError, TypeError, IndexError):
-        return None
-    return None
+            if isinstance(video, dict) and video.get("url"):
+                return [video["url"]]
+            return []
+    except (AttributeError, TypeError, IndexError, KeyError):
+        return []
+    return []
 
 
-def _destination_relative(job_type: str, target_id: str, job_id: str) -> str:
+def _destination_relative(job_type: str, target_id: str, index: int = 0) -> str:
     if job_type == "keyframe":
         return f"shots/{target_id}_keyframe.png"
     if job_type == "animate":
         return f"shots/{target_id}_clip.mp4"
+    if job_type == "character":
+        return f"characters/{target_id}_ref_{index + 1}.png"
     raise JobError(f"Unsupported job type {job_type!r}. Regenerate the job with a supported tool.")
 
 
-def _apply_shot_output(project_id: str, job: Job, output_rel: str) -> None:
+def _apply_job_output(project_id: str, job: Job, output_rels: list[str]) -> None:
+    if job.type == "character":
+        try:
+            character = get_character(project_id, job.target_id or "")
+        except ProjectError as exc:
+            logger.warning("Could not update character for job %s: %s", job.id, exc)
+            return
+        if character is None:
+            logger.warning("Job %s finished but character %r was not found", job.id, job.target_id)
+            return
+        try:
+            save_character(project_id, character.model_copy(update={"reference_images": list(output_rels)}))
+        except (OSError, ProjectError) as exc:
+            logger.warning("Could not save character update for job %s: %s", job.id, exc)
+        return
+
+    if not output_rels:
+        return
+    output_rel = output_rels[0]
     try:
         shots = load_shots(project_id)
     except ProjectError as exc:
@@ -336,7 +362,7 @@ async def refresh_job(job_id: str, provider: Provider) -> Job:
                 pass
             return public_job(_update_job(conn, job_id, status="failed", error=error_message))
 
-        if job.type not in ("keyframe", "animate"):
+        if job.type not in ("keyframe", "animate", "character"):
             failed = _update_job(
                 conn,
                 job_id,
@@ -364,8 +390,8 @@ async def refresh_job(job_id: str, provider: Provider) -> Job:
                 f"Call get_job with job_id {job.id!r} again later. No new request was submitted."
             ) from exc
 
-        output_url = _extract_output_url(job.type, result)
-        if not output_url:
+        output_urls = _extract_output_urls(job.type, result)
+        if not output_urls:
             return public_job(
                 _update_job(
                     conn,
@@ -375,23 +401,26 @@ async def refresh_job(job_id: str, provider: Provider) -> Job:
                 )
             )
 
-        output_rel = _destination_relative(job.type, job.target_id, job.id)
-        try:
+        output_rels: list[str] = []
+        for index, output_url in enumerate(output_urls):
+            output_rel = _destination_relative(job.type, job.target_id, index)
             destination = resolve_inside(job.project_id, output_rel)
-            await with_retry(lambda: provider.download(output_url, destination))
-        except Exception as exc:
-            logger.warning("Download failed for job %s: %s", job.id, exc)
-            message = (
-                f"Generation finished, but the file download failed: {exc}. "
-                f"Call get_job with job_id {job.id!r} again to retry the download. Do not submit a new job."
-            )
-            return public_job(_update_job(conn, job_id, error=message))
+            try:
+                await with_retry(lambda url=output_url, dest=destination: provider.download(url, dest))
+            except Exception as exc:
+                logger.warning("Download failed for job %s: %s", job.id, exc)
+                message = (
+                    f"Generation finished, but the file download failed: {exc}. "
+                    f"Call get_job with job_id {job.id!r} again to retry the download. Do not submit a new job."
+                )
+                return public_job(_update_job(conn, job_id, error=message))
+            output_rels.append(output_rel)
 
         completed = _update_job(
             conn,
             job_id,
             status="completed",
-            output_path=output_rel,
+            output_path=output_rels[0],
             error=None,
         )
         conn.execute(
@@ -399,8 +428,8 @@ async def refresh_job(job_id: str, provider: Provider) -> Job:
             (job.project_id, job.id, job.estimated_cost_usd, _now_iso()),
         )
         conn.commit()
-        _apply_shot_output(job.project_id, completed, output_rel)
-        logger.info("Completed job %s, saved %s", job.id, output_rel)
+        _apply_job_output(job.project_id, completed, output_rels)
+        logger.info("Completed job %s, saved %s", job.id, ", ".join(output_rels))
         return public_job(completed)
     finally:
         conn.close()

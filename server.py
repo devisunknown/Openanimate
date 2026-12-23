@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastmcp import FastMCP
 
 from openanimate.config import configure_logging
+from openanimate.tools.characters import register as register_character_tools
 from openanimate.tools.projects import register as register_project_tools
 from openanimate.tools.shots import register as register_shot_tools
 
@@ -18,6 +19,7 @@ mcp = FastMCP(
 )
 
 register_project_tools(mcp)
+register_character_tools(mcp)
 register_shot_tools(mcp)
 
 

@@ -11,6 +11,7 @@ def test_default_models_load_from_models_toml() -> None:
     models = config.load_models()
     assert models["image.keyframe"].endpoint == "fal-ai/nano-banana-pro/edit"
     assert models["image.keyframe_text"].endpoint == "fal-ai/nano-banana-pro"
+    assert models["image.character"].endpoint == "fal-ai/nano-banana-pro"
     assert models["video.i2v"].endpoint == "fal-ai/kling-video/v2.5-turbo/pro/image-to-video"
     assert models["audio.voice"].endpoint == "fal-ai/minimax/speech-2.8-hd"
     assert models["audio.music"].endpoint == "fal-ai/minimax-music/v2"

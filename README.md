@@ -50,20 +50,22 @@ Add this entry to your MCP client config (for example Claude Desktop or Cursor).
 
 ## Tools
 
-Phase 1 and 2 tools:
+Tools so far:
 
 | Tool | Does |
 |---|---|
 | `create_project` | Create `~/OpenAnimate/<project_id>/` with `project.json` and subfolders |
 | `get_project` | Read one project |
 | `list_projects` | List all projects, newest first |
+| `create_character` | Generate and save 1 to 4 reference images for a character |
+| `save_storyboard` | Validate and store the ordered shots, keeping existing media when a shot is unchanged |
 | `estimate_cost` | Price a shot or a project in USD before spending |
 | `generate_keyframe` | Create the first frame of a shot, save it and return the image |
 | `animate_shot` | Submit image-to-video for a shot and return a `job_id` at once |
 | `get_job` | Check a job, resume it after a restart, and download the result |
 | `cancel_job` | Cancel a pending job and release its reserved budget |
 
-Later phases add `create_character`, `save_storyboard`, `generate_voice`, `add_music`, `compose_video`.
+Later phases add `generate_voice`, `add_music`, `compose_video`.
 
 ## Default models and prices
 
@@ -73,6 +75,7 @@ Prices were checked on fal.ai/pricing on 23 December 2026 and live in `models.to
 |---|---|---|
 | Keyframe (text to image) | `fal-ai/nano-banana-pro` | $0.15 per image |
 | Keyframe (with character refs) | `fal-ai/nano-banana-pro/edit` | $0.15 per image |
+| Character references | `fal-ai/nano-banana-pro` | $0.15 per image |
 | Image to video | `fal-ai/kling-video/v2.5-turbo/pro/image-to-video` | $0.35 for 5 s, $0.70 for 10 s |
 | Voice | `fal-ai/minimax/speech-2.8-hd` | $0.10 per 1,000 characters |
 | Music | `fal-ai/minimax-music/v2` | $0.03 per generation |
@@ -107,6 +110,6 @@ Tests mock every paid API and need no `FAL_KEY`.
 
 - [x] Phase 1: Skeleton (projects, database, mock provider, server)
 - [x] Phase 2: First clip (keyframe, animate, jobs, cost estimate, budget, dedupe, restart resume)
-- [ ] Phase 3: Characters (references and storyboard)
+- [x] Phase 3: Characters (references and storyboard)
 - [ ] Phase 4: Full video (voice, music, compose)
 - [ ] Phase 5: Polish (camera presets, style presets, draft and high-quality modes, SKILL.md)
