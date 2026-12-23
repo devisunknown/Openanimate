@@ -36,8 +36,7 @@ A 5-second shot costs $0.43 in draft and $0.50 in standard or high, plus optiona
 - Pick a mode: `draft` (cheap review pass), `standard` (final), `high` (2K keyframes, Kling 2.6 Pro).
 - Call `create_project(title, style_preset, aspect_ratio="9:16", spending_limit_usd=<user budget>, mode)`.
 - Write the shot plan: 5 or 10 seconds per shot. A 30-second Short is six 5-second shots or three 10-second shots.
-- Call `estimate_cost(project_id, include_voice=true, voice_characters=<total narration chars>, include_music=true)`.
-- Show the user the line items and total. Wait for approval before the first paid tool call.
+- Wait for approval of the budget before the first paid tool call. `save_storyboard` costs $0.00, so use it next to get an exact estimate.
 
 ## Step 2: Create characters
 
@@ -56,7 +55,8 @@ A 5-second shot costs $0.43 in draft and $0.50 in standard or high, plus optiona
   - `camera_preset`: `static`, `dolly`, `orbit`, `pan` or `crash_zoom`
   - `character_ids`: IDs from step 2
 - The tool checks IDs, orders, durations and characters. It keeps existing media when a shot is unchanged.
-- Show the shot list and the returned cost estimate to the user. Get approval for keyframes.
+- Call `estimate_cost(project_id, include_voice=true, voice_characters=<total narration chars>, include_music=true)` for the full list, or add `mode="draft"` to compare modes.
+- Show the shot list, the line items and the total to the user. Get approval before keyframes.
 
 ## Step 4: Keyframes
 
@@ -77,7 +77,7 @@ A 5-second shot costs $0.43 in draft and $0.50 in standard or high, plus optiona
 
 - Check each clip: the character matches the reference, the motion follows the camera preset, no extra limbs or warped faces, and the clip fits its duration.
 - If a clip is weak, tell the user what is wrong and the cost to redo it. Use `regenerate=true` only with approval.
-- Keep the storyboard in mind: if the user changes a shot prompt, call `save_storyboard` again. The changed shot loses its old keyframe and clip pointers.
+- If the user changes a shot prompt, duration, camera preset or character_ids, call `save_storyboard` again. The changed shot loses its keyframe and clip, so it needs both again.
 
 ## Step 7: Audio
 
@@ -91,7 +91,7 @@ A 5-second shot costs $0.43 in draft and $0.50 in standard or high, plus optiona
 - Call `compose_video(project_id, output_name="final", burn_subtitles=true, voice_volume=1.0, music_volume=0.25)`. It costs $0.00 and needs every shot to have a clip.
 - Check the returned `video_path`, `srt_path`, `width`, `height`, `duration_seconds` and `subtitle_cues`. For 9:16 the MP4 is 1080x1920.
 - Show both paths to the user and ask for a review. Use `burn_subtitles=false` if the user wants clean video plus the SRT file only.
-- Report total spending from `estimate_cost` (spent + reserved) and confirm the final files are inside `~/OpenAnimate/<project_id>/exports/`.
+- Report the total from `estimate_cost` (`spent_usd` plus `reserved_usd`) and confirm the final files are inside `~/OpenAnimate/<project_id>/exports/`.
 
 ## Error recovery
 

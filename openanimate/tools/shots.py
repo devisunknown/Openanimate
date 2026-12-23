@@ -6,7 +6,7 @@ import logging
 import os
 from decimal import Decimal
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
@@ -18,7 +18,7 @@ from pydantic import Field
 from openanimate import jobs
 from openanimate.compose import ComposeError, compose_project
 from openanimate.config import load_models
-from openanimate.costs import CostError, estimate_cost as estimate_cost_impl
+from openanimate.costs import CostError, estimate_cost as estimate_cost_impl, model_spec
 from openanimate.models import (
     AnimateResult,
     CameraPreset,
@@ -34,7 +34,6 @@ from openanimate.models import (
 from openanimate.projects import (
     InvalidProjectInput,
     ProjectError,
-    ProjectNotFound,
     get_character,
     get_project,
     get_shot,
@@ -46,7 +45,7 @@ from openanimate.projects import (
     upsert_shot,
     validate_shot_id,
 )
-from openanimate.presets import camera_instruction, model_key_for
+from openanimate.presets import camera_instruction
 from openanimate.providers import get_provider
 from openanimate.providers.base import Provider, ProviderError, with_retry
 
@@ -58,7 +57,7 @@ DEFAULT_NEGATIVE_PROMPT = "blur, distort, and low quality"
 TERMINAL_STATUSES = ("completed", "failed", "cancelled")
 
 
-def _compose_prompt(prompt: str, camera_preset: str, stage: str, style: str | None = None) -> str:
+def _compose_prompt(prompt: str, camera_preset: str, stage: Literal["keyframe", "motion"], style: str | None = None) -> str:
     parts = [prompt.strip()]
     if style:
         parts.append(f"Visual style: {style.strip()}.")
@@ -94,7 +93,7 @@ def _file_digest(path: Path) -> str:
 def _check_duration(duration_seconds: float) -> int:
     if duration_seconds not in SUPPORTED_DURATIONS:
         raise InvalidProjectInput(
-            f"duration_seconds must be one of {list(SUPPORTED_DURATIONS)}. Kling 2.5 Turbo Pro supports 5 or 10 second clips."
+            f"duration_seconds must be one of {list(SUPPORTED_DURATIONS)}. Clips must be 5 or 10 seconds long."
         )
     return int(duration_seconds)
 
@@ -366,22 +365,16 @@ def register(mcp: FastMCP) -> None:
             cleaned_prompt = _clean_prompt(prompt)
             duration = _check_duration(duration_seconds)
             existing_shot = get_shot(project_id, shot_id)
-            resolved_camera: str = (
-                camera_preset
-                if camera_preset is not None
-                else (existing_shot.camera_preset if existing_shot else "static")
-            )
-            char_ids = list(character_ids) if character_ids is not None else (
-                existing_shot.character_ids if existing_shot else []
-            )
+            fallback_camera = existing_shot.camera_preset if existing_shot else "static"
+            resolved_camera = camera_preset or fallback_camera
+            if character_ids is not None:
+                char_ids = list(character_ids)
+            elif existing_shot is not None:
+                char_ids = existing_shot.character_ids
+            else:
+                char_ids = []
             refs = _character_refs(project_id, char_ids)
-            models = load_models()
-            model_key = model_key_for(project.mode, "keyframe" if refs else "keyframe_text")
-            if model_key not in models:
-                raise CostError(
-                    f"Model key {model_key!r} is missing from models.toml. Restore the default keyframe entries."
-                )
-            spec = models[model_key]
+            _, spec = model_spec(load_models(), project.mode, "keyframe" if refs else "keyframe_text")
             resolution = spec.resolution or "1K"
             final_prompt = _compose_prompt(cleaned_prompt, resolved_camera, "keyframe", style=project.style)
             input_hash = jobs.hash_payload(
@@ -476,7 +469,7 @@ def register(mcp: FastMCP) -> None:
     ) -> AnimateResult:
         """Turn a shot keyframe into a video clip. Returns a job_id at once; it does not wait.
 
-        Cost is $0.35 for a 5-second clip and $0.70 for 10 seconds with the default model.
+        Cost is $0.07 per second in every mode: $0.35 for a 5-second clip and $0.70 for 10 seconds.
         If the same input was submitted before, the old job is returned and no new paid request is made.
         Next step: call get_job with job_id about every 5 to 10 seconds until status is completed.
         """
@@ -501,13 +494,7 @@ def register(mcp: FastMCP) -> None:
                 )
             duration = _check_duration(shot.duration_seconds)
             cleaned_prompt = _clean_prompt(shot.prompt)
-            models = load_models()
-            video_key = model_key_for(project.mode, "video")
-            if video_key not in models:
-                raise CostError(
-                    f"Model key {video_key!r} is missing from models.toml. Restore the default video entries."
-                )
-            spec = models[video_key]
+            _, spec = model_spec(load_models(), project.mode, "video")
             motion_prompt = _compose_prompt(cleaned_prompt, shot.camera_preset, "motion")
             keyframe_digest = _file_digest(keyframe_path)
             input_hash = jobs.hash_payload(

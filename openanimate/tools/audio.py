@@ -11,7 +11,7 @@ from pydantic import Field
 
 from openanimate import jobs
 from openanimate.config import load_models
-from openanimate.costs import CostError
+from openanimate.costs import CostError, model_spec
 from openanimate.models import Job, MusicResult, MusicTrack, VoiceResult
 from openanimate.projects import (
     InvalidProjectInput,
@@ -25,7 +25,6 @@ from openanimate.projects import (
     upsert_shot,
     validate_shot_id,
 )
-from openanimate.presets import model_key_for
 from openanimate.providers import get_provider
 from openanimate.providers.base import Provider, ProviderError
 from openanimate.tools.shots import _wait_for_job
@@ -177,13 +176,7 @@ def register(mcp: FastMCP) -> None:
                 raise InvalidProjectInput("voice_id must not be empty. Use the default 'Wise_Woman' or another voice id.")
             if not 0.5 <= float(speed) <= 2.0:
                 raise InvalidProjectInput("speed must be between 0.5 and 2.0.")
-            models = load_models()
-            voice_key = model_key_for(project.mode, "voice")
-            if voice_key not in models:
-                raise CostError(
-                    f"Model key {voice_key!r} is missing from models.toml. Restore the default voice entries."
-                )
-            spec = models[voice_key]
+            _, spec = model_spec(load_models(), project.mode, "voice")
             voice_setting: dict[str, object] = {"voice_id": clean_voice, "speed": float(speed)}
             if emotion is not None:
                 voice_setting["emotion"] = emotion
@@ -275,13 +268,7 @@ def register(mcp: FastMCP) -> None:
                 raise InvalidProjectInput(
                     f"lyrics_prompt is too long ({len(lyrics)} characters). Keep it at or below 3000 characters."
                 )
-            models = load_models()
-            music_key = model_key_for(project.mode, "music")
-            if music_key not in models:
-                raise CostError(
-                    f"Model key {music_key!r} is missing from models.toml. Restore the default music entry."
-                )
-            spec = models[music_key]
+            _, spec = model_spec(load_models(), project.mode, "music")
             arguments = {"prompt": clean_prompt, "lyrics_prompt": lyrics}
             input_hash = jobs.hash_payload(
                 {

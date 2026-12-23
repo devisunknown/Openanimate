@@ -48,7 +48,7 @@ def register(mcp: FastMCP) -> None:
                 spending_limit_usd=spending_limit_usd,
                 mode=mode,
             )
-        except (ProjectError, ValueError) as exc:
+        except ProjectError as exc:
             raise ToolError(str(exc)) from exc
 
     @mcp.tool

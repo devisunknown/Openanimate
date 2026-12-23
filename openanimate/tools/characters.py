@@ -16,8 +16,8 @@ from pydantic import Field
 
 from openanimate import jobs
 from openanimate.config import load_models
-from openanimate.costs import CostError
-from openanimate.models import Character, CharacterResult
+from openanimate.costs import CostError, model_spec
+from openanimate.models import Character, CharacterResult, Job
 from openanimate.projects import (
     InvalidProjectInput,
     ProjectError,
@@ -27,11 +27,9 @@ from openanimate.projects import (
     save_character,
     validate_character_id,
 )
-from openanimate.presets import model_key_for
 from openanimate.providers import get_provider
 from openanimate.providers.base import ProviderError
 from openanimate.tools.shots import _wait_for_job
-from openanimate.models import Job
 
 logger = logging.getLogger(__name__)
 
@@ -160,7 +158,7 @@ def register(mcp: FastMCP) -> None:
     ) -> ToolResult:
         """Generate and save reference images for a character, and return the images to view.
 
-        Cost is $0.15 per image: $0.15 for one reference, $0.30 for two, up to $0.60 for four.
+        Cost per image depends on the project mode: $0.15 in standard and high mode, $0.08 in draft mode.
         The same input is never submitted twice unless regenerate is true; a repeat returns the saved images.
         Review the images with the user. Next step: pass the returned character_id in save_storyboard and generate_keyframe.
         """
@@ -177,13 +175,7 @@ def register(mcp: FastMCP) -> None:
             else:
                 resolved_id = _resolve_character_id(project_id, clean_name, clean_description)
 
-            models = load_models()
-            model_key = model_key_for(project.mode, "character")
-            if model_key not in models:
-                raise CostError(
-                    f"Model key {model_key!r} is missing from models.toml. Restore the default character entries."
-                )
-            spec = models[model_key]
+            _, spec = model_spec(load_models(), project.mode, "character")
             resolution = spec.resolution or "1K"
             prompt = _character_prompt(clean_name, clean_description, project.style)
             input_hash = jobs.hash_payload(

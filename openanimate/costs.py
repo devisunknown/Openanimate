@@ -5,7 +5,7 @@ from typing import Any
 
 from openanimate.config import load_models
 from openanimate.db import connect
-from openanimate.models import CostEstimate, CostItem, ModelSpec, Project, Shot
+from openanimate.models import CostEstimate, CostItem, JobStatus, ModelSpec, Project, Shot
 from openanimate.presets import model_key_for
 from openanimate.projects import (
     InvalidProjectInput,
@@ -14,7 +14,6 @@ from openanimate.projects import (
     get_shot,
     load_shots,
 )
-from openanimate.models import JobStatus
 
 SUPPORTED_DURATIONS = (5, 10)
 TERMINAL_JOB_STATUSES: tuple[JobStatus, ...] = ("completed", "failed", "cancelled")
@@ -29,10 +28,14 @@ def _money(value: Decimal) -> float:
     return float(value.quantize(Decimal("0.0001")))
 
 
-def _spec(models: dict[str, ModelSpec], key: str) -> ModelSpec:
+def model_spec(models: dict[str, ModelSpec], mode: str, kind: str) -> tuple[str, ModelSpec]:
+    try:
+        key = model_key_for(mode, kind)
+    except ValueError as exc:
+        raise CostError(str(exc)) from exc
     if key not in models:
         raise CostError(f"Model key {key!r} is missing from models.toml. Add it or restore the default models.toml.")
-    return models[key]
+    return key, models[key]
 
 
 def _cost_item(label: str, model_key: str, spec: ModelSpec, quantity: Decimal) -> CostItem:
@@ -81,8 +84,6 @@ def estimate_cost(
     project: Project = get_project(project_id)
     models = load_models()
     active_mode = mode or project.mode
-    if active_mode not in ("draft", "standard", "high"):
-        raise CostError(f"Unknown mode {active_mode!r}. Use draft, standard or high.")
     items: list[CostItem] = []
 
     if shot_id is not None:
@@ -100,7 +101,7 @@ def estimate_cost(
         else:
             if duration_seconds not in SUPPORTED_DURATIONS:
                 raise InvalidProjectInput(
-                    f"duration_seconds must be one of {list(SUPPORTED_DURATIONS)}. Kling 2.5 Turbo Pro supports 5 or 10 second clips."
+                    f"duration_seconds must be one of {list(SUPPORTED_DURATIONS)}. Clips must be 5 or 10 seconds long."
                 )
             shots_for_pricing = [
                 Shot(id="preview", order=1, prompt="preview", duration_seconds=float(duration_seconds))
@@ -110,8 +111,7 @@ def estimate_cost(
         raise InvalidProjectInput("Each shot duration must be 5 or 10 seconds. Update the shot durations first.")
 
     if include_keyframe:
-        keyframe_key = model_key_for(active_mode, "keyframe")
-        keyframe_spec = _spec(models, keyframe_key)
+        keyframe_key, keyframe_spec = model_spec(models, active_mode, "keyframe")
         items.append(
             _cost_item(
                 label=f"Keyframes ({len(shots_for_pricing)} images)",
@@ -122,8 +122,7 @@ def estimate_cost(
         )
 
     if include_animation:
-        video_key = model_key_for(active_mode, "video")
-        video_spec = _spec(models, video_key)
+        video_key, video_spec = model_spec(models, active_mode, "video")
         total_seconds = sum(Decimal(str(shot.duration_seconds)) for shot in shots_for_pricing)
         items.append(
             _cost_item(
@@ -137,8 +136,7 @@ def estimate_cost(
     if include_voice:
         if voice_characters <= 0:
             raise InvalidProjectInput("voice_characters must be positive when include_voice is true.")
-        voice_key = model_key_for(active_mode, "voice")
-        voice_spec = _spec(models, voice_key)
+        voice_key, voice_spec = model_spec(models, active_mode, "voice")
         items.append(
             _cost_item(
                 label=f"Voice ({voice_characters} characters)",
@@ -149,8 +147,7 @@ def estimate_cost(
         )
 
     if include_music:
-        music_key = model_key_for(active_mode, "music")
-        music_spec = _spec(models, music_key)
+        music_key, music_spec = model_spec(models, active_mode, "music")
         items.append(
             _cost_item(
                 label="Music (1 track)",

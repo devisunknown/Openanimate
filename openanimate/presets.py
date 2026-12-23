@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Literal
+
 STYLE_PRESETS: dict[str, str] = {
     "watercolor": "Soft watercolor storybook illustration, gentle paper texture, warm pastel palette.",
     "cinematic": "Cinematic film still, anamorphic lens, dramatic lighting, rich color grading, shallow depth of field.",
@@ -34,7 +36,7 @@ CAMERA_PRESETS: dict[str, dict[str, str]] = {
     },
 }
 
-MODES: tuple[str, ...] = ("draft", "standard", "high")
+CameraStage = Literal["keyframe", "motion"]
 
 MODE_MODELS: dict[str, dict[str, str]] = {
     "draft": {
@@ -81,19 +83,18 @@ def resolve_style(style: str | None, style_preset: str | None = None) -> str:
     return cleaned
 
 
-def camera_instruction(preset: str, stage: str) -> str:
+def camera_instruction(preset: str, stage: CameraStage) -> str:
     if preset not in CAMERA_PRESETS:
         raise ValueError(
             f"Unknown camera preset {preset!r}. Use one of: {', '.join(CAMERA_PRESETS)}."
         )
-    if stage not in ("keyframe", "motion"):
-        raise ValueError("stage must be 'keyframe' or 'motion'.")
     return CAMERA_PRESETS[preset][stage]
 
 
 def model_key_for(mode: str, kind: str) -> str:
     if mode not in MODE_MODELS:
-        raise ValueError(f"Unknown mode {mode!r}. Use one of: {', '.join(MODES)}.")
-    if kind not in MODE_MODELS[mode]:
-        raise ValueError(f"Unknown model kind {kind!r}.")
-    return MODE_MODELS[mode][kind]
+        raise ValueError(f"Unknown mode {mode!r}. Use one of: {', '.join(MODE_MODELS)}.")
+    try:
+        return MODE_MODELS[mode][kind]
+    except KeyError:
+        raise ValueError(f"Unknown model kind {kind!r}.") from None
