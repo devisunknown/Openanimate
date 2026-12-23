@@ -39,6 +39,8 @@ class Shot(BaseModel):
     character_ids: list[str] = Field(default_factory=list)
     first_frame: str | None = None
     clip: str | None = None
+    voice: str | None = None
+    voice_text: str | None = None
     duration_seconds: float = Field(gt=0)
     status: ShotStatus = "planned"
 
@@ -129,3 +131,39 @@ class StoryboardResult(BaseModel):
     shots: list[Shot]
     total_duration_seconds: float
     estimated_cost_usd: float
+
+
+class MusicTrack(BaseModel):
+    path: str
+    prompt: str | None = None
+
+
+class VoiceResult(BaseModel):
+    project_id: str
+    shot: Shot
+    job: Job
+    audio_path: str
+    deduplicated: bool
+    cost_usd: float
+
+
+class MusicResult(BaseModel):
+    project_id: str
+    job: Job
+    music: MusicTrack
+    audio_path: str
+    deduplicated: bool
+    cost_usd: float
+
+
+class ComposeResult(BaseModel):
+    project_id: str
+    video_path: str
+    srt_path: str
+    duration_seconds: float
+    width: int
+    height: int
+    shot_count: int
+    voice_tracks: int
+    music_used: bool
+    subtitle_cues: int

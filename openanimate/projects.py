@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from openanimate.config import get_home
-from openanimate.models import Character, Project, Shot
+from openanimate.models import Character, MusicTrack, Project, Shot
 
 logger = logging.getLogger(__name__)
 
@@ -245,6 +245,26 @@ def save_character(project_id: str, character: Character, home: Path | None = No
     path.parent.mkdir(parents=True, exist_ok=True)
     _write_json_atomic(path, character.model_dump(mode="json"))
     return character
+
+
+def save_music(project_id: str, track: MusicTrack, home: Path | None = None) -> MusicTrack:
+    path = project_dir(project_id, home) / "audio" / "music.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write_json_atomic(path, track.model_dump(mode="json"))
+    return track
+
+
+def load_music(project_id: str, home: Path | None = None) -> MusicTrack | None:
+    path = project_dir(project_id, home) / "audio" / "music.json"
+    if not path.is_file():
+        return None
+    try:
+        return MusicTrack.model_validate(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError) as exc:
+        raise ProjectError(
+            f"Music file audio/music.json for project {project_id!r} is broken ({exc}). "
+            "Call add_music with regenerate=True to create a new track."
+        ) from exc
 
 
 def list_characters(project_id: str, home: Path | None = None) -> list[Character]:

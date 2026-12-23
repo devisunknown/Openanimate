@@ -13,6 +13,7 @@ PNG_1X1 = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII="
 )
 MOCK_VIDEO_BYTES = b"openanimate-mock-video"
+MOCK_AUDIO_BYTES = b"ID3openanimate-mock-audio"
 
 
 class MockProvider(Provider):
@@ -53,6 +54,8 @@ class MockProvider(Provider):
             raise ProviderError(
                 f"Mock request {request_id} is {entry['status']}. Wait for completion or submit a new request."
             )
+        if self._is_audio(entry["endpoint"]):
+            return {"audio": {"url": f"mock://audio/{request_id}.mp3"}}
         if self._is_video(entry["endpoint"]):
             return {"video": {"url": f"mock://video/{request_id}.mp4"}}
         count = 1
@@ -85,6 +88,8 @@ class MockProvider(Provider):
         tmp = dest.with_name(dest.name + ".part")
         if url.endswith(".png"):
             tmp.write_bytes(PNG_1X1)
+        elif url.endswith(".mp3"):
+            tmp.write_bytes(MOCK_AUDIO_BYTES)
         else:
             tmp.write_bytes(MOCK_VIDEO_BYTES)
         tmp.replace(dest)
@@ -112,3 +117,7 @@ class MockProvider(Provider):
     @staticmethod
     def _is_video(endpoint: str) -> bool:
         return "image-to-video" in endpoint or endpoint.endswith("/video")
+
+    @staticmethod
+    def _is_audio(endpoint: str) -> bool:
+        return any(part in endpoint for part in ("speech", "music", "tts"))

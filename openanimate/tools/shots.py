@@ -16,11 +16,13 @@ from mcp.types import TextContent
 from pydantic import Field
 
 from openanimate import jobs
+from openanimate.compose import ComposeError, compose_project
 from openanimate.config import load_models
 from openanimate.costs import CostError, estimate_cost as estimate_cost_impl
 from openanimate.models import (
     AnimateResult,
     CameraPreset,
+    ComposeResult,
     CostEstimate,
     Job,
     KeyframeResult,
@@ -227,6 +229,8 @@ def register(mcp: FastMCP) -> None:
                 )
                 first_frame: str | None = None
                 clip: str | None = None
+                voice: str | None = None
+                voice_text: str | None = None
                 status = "planned"
                 if same_media_inputs and existing is not None:
                     if existing.first_frame and resolve_inside(project_id, existing.first_frame).is_file():
@@ -237,6 +241,14 @@ def register(mcp: FastMCP) -> None:
                         status = "animated"
                     elif first_frame:
                         status = "keyframe_ready"
+                if (
+                    existing is not None
+                    and existing.voice
+                    and existing.voice_text
+                    and resolve_inside(project_id, existing.voice).is_file()
+                ):
+                    voice = existing.voice
+                    voice_text = existing.voice_text
                 new_shots.append(
                     Shot(
                         id=item.id,
@@ -246,6 +258,8 @@ def register(mcp: FastMCP) -> None:
                         character_ids=list(item.character_ids),
                         first_frame=first_frame,
                         clip=clip,
+                        voice=voice,
+                        voice_text=voice_text,
                         duration_seconds=float(duration),
                         status=status,
                     )
@@ -557,4 +571,36 @@ def register(mcp: FastMCP) -> None:
             provider = get_provider()
             return await jobs.cancel_job(job_id, provider)
         except (ProjectError, jobs.JobError, ProviderError) as exc:
+            raise ToolError(str(exc)) from exc
+
+    @mcp.tool
+    def compose_video(
+        project_id: Annotated[str, Field(description="Project ID from list_projects.")],
+        output_name: Annotated[
+            str,
+            Field(description="Name for the export files without folder or extension, for example 'final'."),
+        ] = "final",
+        burn_subtitles: Annotated[
+            bool,
+            Field(description="Burn subtitle text into the video. The SRT file is written either way."),
+        ] = True,
+        voice_volume: Annotated[float, Field(description="Voice volume, 1.0 is normal.", ge=0)] = 1.0,
+        music_volume: Annotated[float, Field(description="Music volume, 0.25 is quiet background.", ge=0)] = 0.25,
+    ) -> ComposeResult:
+        """Join all shot clips in order, mix voice and music, add subtitles, and export the MP4 and SRT.
+
+        Output size follows the project aspect ratio: 9:16 gives 1080x1920. Every shot needs a clip from animate_shot and get_job.
+        Voice comes from generate_voice and is placed at each shot's start; music comes from add_music when present.
+        Subtitles come from the voice text of each shot. FFmpeg runs locally, so this step costs $0.00.
+        Next step: review the exported video and SRT with the user.
+        """
+        try:
+            return compose_project(
+                project_id=project_id,
+                output_name=output_name,
+                burn_subtitles=burn_subtitles,
+                voice_volume=float(voice_volume),
+                music_volume=float(music_volume),
+            )
+        except (ComposeError, ProjectError) as exc:
             raise ToolError(str(exc)) from exc

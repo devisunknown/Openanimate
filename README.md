@@ -64,8 +64,9 @@ Tools so far:
 | `animate_shot` | Submit image-to-video for a shot and return a `job_id` at once |
 | `get_job` | Check a job, resume it after a restart, and download the result |
 | `cancel_job` | Cancel a pending job and release its reserved budget |
-
-Later phases add `generate_voice`, `add_music`, `compose_video`.
+| `generate_voice` | Make narration or dialogue for one shot and store its subtitle text |
+| `add_music` | Make one background music track and save `audio/music.mp3` |
+| `compose_video` | Join clips, mix voice and music, burn subtitles, and export MP4 and SRT |
 
 ## Default models and prices
 
@@ -81,6 +82,8 @@ Prices were checked on fal.ai/pricing on 23 December 2026 and live in `models.to
 | Music | `fal-ai/minimax-music/v2` | $0.03 per generation |
 
 Example: one 5-second shot costs $0.15 for the keyframe plus $0.35 for the clip, so $0.50 before retries. Kling 2.5 Turbo Pro supports 5 or 10 second clips only.
+
+`compose_video` runs FFmpeg locally and costs $0.00. It writes `exports/<name>.mp4` and `exports/<name>.srt`. For 9:16 projects the MP4 is 1080x1920. Subtitles come from each shot's voice text and are burned with Pillow-rendered overlays, because the Homebrew FFmpeg build has no libass.
 
 ## Safety and reliability
 
@@ -111,5 +114,5 @@ Tests mock every paid API and need no `FAL_KEY`.
 - [x] Phase 1: Skeleton (projects, database, mock provider, server)
 - [x] Phase 2: First clip (keyframe, animate, jobs, cost estimate, budget, dedupe, restart resume)
 - [x] Phase 3: Characters (references and storyboard)
-- [ ] Phase 4: Full video (voice, music, compose)
+- [x] Phase 4: Full video (voice, music, compose)
 - [ ] Phase 5: Polish (camera presets, style presets, draft and high-quality modes, SKILL.md)

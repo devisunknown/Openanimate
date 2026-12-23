@@ -10,7 +10,7 @@ from typing import Any
 
 from openanimate.costs import ACTIVE_JOB_STATUSES, TERMINAL_JOB_STATUSES
 from openanimate.db import connect
-from openanimate.models import Job, Project, Shot
+from openanimate.models import Job, MusicTrack, Project, Shot
 from openanimate.projects import (
     ProjectError,
     get_character,
@@ -19,6 +19,7 @@ from openanimate.projects import (
     project_dir,
     resolve_inside,
     save_character,
+    save_music,
     save_shots,
 )
 from openanimate.providers.base import Provider, ProviderError, with_retry
@@ -245,6 +246,11 @@ def _extract_output_urls(job_type: str, result: dict[str, Any]) -> list[str]:
             if isinstance(video, dict) and video.get("url"):
                 return [video["url"]]
             return []
+        if job_type in ("voice", "music"):
+            audio = result.get("audio")
+            if isinstance(audio, dict) and audio.get("url"):
+                return [audio["url"]]
+            return []
     except (AttributeError, TypeError, IndexError, KeyError):
         return []
     return []
@@ -257,6 +263,10 @@ def _destination_relative(job_type: str, target_id: str, index: int = 0) -> str:
         return f"shots/{target_id}_clip.mp4"
     if job_type == "character":
         return f"characters/{target_id}_ref_{index + 1}.png"
+    if job_type == "voice":
+        return f"audio/{target_id}_voice.mp3"
+    if job_type == "music":
+        return "audio/music.mp3"
     raise JobError(f"Unsupported job type {job_type!r}. Regenerate the job with a supported tool.")
 
 
@@ -279,6 +289,12 @@ def _apply_job_output(project_id: str, job: Job, output_rels: list[str]) -> None
     if not output_rels:
         return
     output_rel = output_rels[0]
+    if job.type == "music":
+        try:
+            save_music(project_id, MusicTrack(path=output_rel))
+        except (OSError, ProjectError) as exc:
+            logger.warning("Could not save music manifest for job %s: %s", job.id, exc)
+        return
     try:
         shots = load_shots(project_id)
     except ProjectError as exc:
@@ -297,6 +313,8 @@ def _apply_job_output(project_id: str, job: Job, output_rels: list[str]) -> None
             )
         elif job.type == "animate":
             updated.append(shot.model_copy(update={"clip": output_rel, "status": "animated"}))
+        elif job.type == "voice":
+            updated.append(shot.model_copy(update={"voice": output_rel}))
         else:
             updated.append(shot)
     if not changed:
@@ -362,7 +380,7 @@ async def refresh_job(job_id: str, provider: Provider) -> Job:
                 pass
             return public_job(_update_job(conn, job_id, status="failed", error=error_message))
 
-        if job.type not in ("keyframe", "animate", "character"):
+        if job.type not in ("keyframe", "animate", "character", "voice", "music"):
             failed = _update_job(
                 conn,
                 job_id,
