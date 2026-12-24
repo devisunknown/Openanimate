@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+import tempfile
 import unicodedata
 from decimal import Decimal
 from pathlib import Path
@@ -17,7 +18,7 @@ from pydantic import Field
 from openanimate import jobs
 from openanimate.config import load_models
 from openanimate.costs import CostError, model_spec
-from openanimate.models import Character, CharacterResult, Job
+from openanimate.models import Character, CharacterResult, Job, SvgCharacterResult
 from openanimate.projects import (
     InvalidProjectInput,
     ProjectError,
@@ -29,6 +30,7 @@ from openanimate.projects import (
 )
 from openanimate.providers import get_provider
 from openanimate.providers.base import ProviderError
+from openanimate.svg import SvgError, render_svg_to_png, validate_svg
 from openanimate.tools.shots import _wait_for_job
 
 logger = logging.getLogger(__name__)
@@ -130,6 +132,19 @@ def _character_tool_result(
     )
     return ToolResult(
         content=[Image(path=path) for path in image_paths] + [TextContent(type="text", text=message)],
+        structured_content=result.model_dump(mode="json"),
+    )
+
+
+def _svg_tool_result(result: SvgCharacterResult, character_id: str) -> ToolResult:
+    message = (
+        f"Character {character_id!r} was imported from SVG {Path(result.svg_path).name}. "
+        f"Reference image: {result.image_path}. Cost: $0.00. "
+        "Review it with the user. Next: call save_storyboard with "
+        f"character_ids ['{character_id}'], then generate_keyframe for each shot."
+    )
+    return ToolResult(
+        content=[Image(path=result.image_path), TextContent(type="text", text=message)],
         structured_content=result.model_dump(mode="json"),
     )
 
@@ -241,4 +256,84 @@ def register(mcp: FastMCP) -> None:
         except ToolError:
             raise
         except (ProjectError, CostError, jobs.JobError, ProviderError) as exc:
+            raise ToolError(str(exc)) from exc
+
+    @mcp.tool(output_schema=SvgCharacterResult.model_json_schema())
+    def import_character_svg(
+        project_id: Annotated[str, Field(description="Project ID from list_projects.")],
+        name: Annotated[str, Field(description="Character name, for example 'Luna'.")],
+        svg_path: Annotated[
+            str,
+            Field(description="Path to a local SVG file with the character drawing."),
+        ],
+        description: Annotated[
+            str,
+            Field(description="What the character looks like. Optional for an imported drawing."),
+        ] = "",
+        character_id: Annotated[
+            str | None,
+            Field(description="Optional ID such as 'luna'. Leave empty to build one from the name."),
+        ] = None,
+    ) -> ToolResult:
+        """Import a local SVG drawing as a character reference image. Costs $0.00 and calls no image model.
+
+        The tool checks the SVG, copies it into the project folder, and renders it to a PNG reference image with macOS QuickLook. It returns the PNG to view.
+        Next step: pass the returned character_id in save_storyboard and generate_keyframe.
+        """
+        try:
+            get_project(project_id)
+            clean_name = _validate_text(name, "Name", MAX_NAME_CHARS)
+            clean_description = description.strip() if isinstance(description, str) else ""
+            if len(clean_description) > MAX_DESCRIPTION_CHARS:
+                raise InvalidProjectInput(
+                    f"Description is too long ({len(clean_description)} characters). Keep it at or below {MAX_DESCRIPTION_CHARS} characters."
+                )
+            if not isinstance(svg_path, str) or not svg_path.strip():
+                raise InvalidProjectInput("svg_path must not be empty. Pass the path to a local SVG file.")
+            source = Path(svg_path).expanduser()
+            if not source.is_file():
+                raise InvalidProjectInput(
+                    f"SVG file {str(source)!r} was not found. Check the path and pass a local .svg file."
+                )
+            if source.suffix.lower() != ".svg":
+                raise InvalidProjectInput(
+                    f"File {source.name!r} is not an SVG file. Pass a file that ends with .svg."
+                )
+            if character_id is not None:
+                resolved_id = validate_character_id(character_id)
+            else:
+                resolved_id = _resolve_character_id(project_id, clean_name, clean_description)
+            data = source.read_bytes()
+            validate_svg(data, source.name)
+            with tempfile.TemporaryDirectory(prefix="openanimate-svg-") as tmp:
+                staged_png = Path(tmp) / "reference.png"
+                render_svg_to_png(source, staged_png)
+                png_bytes = staged_png.read_bytes()
+            base = project_dir(project_id)
+            svg_rel = f"characters/{resolved_id}.svg"
+            image_rel = f"characters/{resolved_id}.png"
+            svg_target = base / svg_rel
+            image_target = base / image_rel
+            svg_target.parent.mkdir(parents=True, exist_ok=True)
+            svg_target.write_bytes(data)
+            image_target.write_bytes(png_bytes)
+            character = save_character(
+                project_id,
+                Character(
+                    id=resolved_id,
+                    name=clean_name,
+                    description=clean_description,
+                    reference_images=[image_rel],
+                ),
+            )
+            result = SvgCharacterResult(
+                project_id=project_id,
+                character=character,
+                svg_path=str(svg_target),
+                image_path=str(image_target),
+            )
+            return _svg_tool_result(result, resolved_id)
+        except ToolError:
+            raise
+        except (ProjectError, SvgError, OSError) as exc:
             raise ToolError(str(exc)) from exc

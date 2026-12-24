@@ -42,6 +42,7 @@ A 5-second shot costs $0.43 in draft and $0.50 in standard or high, plus optiona
 
 - For each recurring character call `create_character(project_id, name, description, character_id, num_references)`.
 - Describe age, face, hair, clothes and colors in plain words. Use 1 reference image for simple characters, 2 for heroes.
+- If the user has an SVG drawing, call `import_character_svg(project_id, name, svg_path)` instead. It costs $0.00, copies the SVG into the project, and renders a PNG reference image with macOS QuickLook.
 - Show the returned images to the user. If the look is wrong, call `create_character` again with `regenerate=true` after the user approves the extra cost.
 - Reuse the same `character_id` in every shot so the face and outfit stay the same.
 

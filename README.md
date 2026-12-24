@@ -60,6 +60,7 @@ Tools so far:
 | `get_project` | Read one project |
 | `list_projects` | List all projects, newest first |
 | `create_character` | Generate and save 1 to 4 reference images for a character |
+| `import_character_svg` | Import a local SVG drawing as a character reference PNG for $0.00 |
 | `save_storyboard` | Validate and store the ordered shots, keeping existing media when a shot is unchanged |
 | `estimate_cost` | Price a shot or a project in USD before spending |
 | `generate_keyframe` | Create the first frame of a shot, save it and return the image |

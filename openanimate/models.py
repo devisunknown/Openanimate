@@ -124,6 +124,14 @@ class CharacterResult(BaseModel):
     cost_usd: float
 
 
+class SvgCharacterResult(BaseModel):
+    project_id: str
+    character: Character
+    svg_path: str
+    image_path: str
+    cost_usd: float = 0.0
+
+
 class StoryboardShotInput(BaseModel):
     id: str
     order: int = Field(ge=1)

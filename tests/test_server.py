@@ -18,6 +18,7 @@ async def test_tools_are_listed_with_schemas(mcp_client) -> None:
         "get_project",
         "list_projects",
         "create_character",
+        "import_character_svg",
         "save_storyboard",
         "estimate_cost",
         "generate_keyframe",
