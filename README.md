@@ -5,8 +5,8 @@ OpenAnimate is a local MCP server (stdio) that makes animated Shorts. Your agent
 ## Quick start
 
 ```bash
-git clone https://github.com/YOUR-USER/openanimate.git
-cd openanimate
+git clone https://github.com/devisunknown/Openanimate.git
+cd Openanimate
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python -r requirements.txt
 brew install ffmpeg node
@@ -14,7 +14,7 @@ cd remotion && npm ci && cd ..
 export FAL_KEY="your-fal-key"
 ```
 
-Replace the clone URL with your repository URL. For pip instead of uv, other platforms, MCP client config and fixes, read [INSTALL.md](INSTALL.md).
+For pip instead of uv, other platforms, MCP client config and fixes, read [INSTALL.md](INSTALL.md).
 
 ## Documentation
 

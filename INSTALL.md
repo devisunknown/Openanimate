@@ -43,11 +43,11 @@ On Debian or Ubuntu, use `sudo apt install ffmpeg` for FFmpeg. OpenAnimate is no
 
 ## 2. Get the code
 
-Clone the repository and go into its folder. Replace the URL with your repository URL.
+Clone the repository and go into its folder.
 
 ```bash
-git clone https://github.com/YOUR-USER/openanimate.git
-cd openanimate
+git clone https://github.com/devisunknown/Openanimate.git
+cd Openanimate
 ```
 
 All commands below run from this folder unless they say otherwise.
