@@ -405,6 +405,103 @@ def test_record_render_truncates_long_error_and_ignores_db_error(
     assert len(_render_rows("project-1")) == 1
 
 
+async def test_list_renders_shows_completed_and_failed_attempts(mcp_client) -> None:
+    project_id = await _new_project(mcp_client)
+    other_project = await _new_project(mcp_client)
+    root = projects.project_dir(project_id)
+    (root / "exports").mkdir(parents=True, exist_ok=True)
+    (root / "exports" / "first.mp4").write_bytes(b"video")
+
+    remotion_module._record_render(
+        project_id=project_id,
+        output_name="first",
+        status="completed",
+        output_path="exports/first.mp4",
+        width=1080,
+        height=1920,
+        fps=30,
+        frame_count=150,
+        duration_seconds=5.0,
+        render_seconds=12.5,
+    )
+    remotion_module._record_render(
+        project_id=project_id,
+        output_name="second",
+        status="failed",
+        width=1080,
+        height=1920,
+        fps=30,
+        frame_count=180,
+        render_seconds=3.25,
+        error="Remotion failed while rendering the video: boom",
+    )
+    remotion_module._record_render(
+        project_id=other_project,
+        output_name="other",
+        status="completed",
+        output_path="exports/other.mp4",
+        render_seconds=1.0,
+    )
+
+    other = await mcp_client.call_tool("list_renders", {"project_id": other_project, "limit": 1})
+    assert other.structured_content["project_id"] == other_project
+    assert len(other.structured_content["renders"]) == 1
+
+    result = await mcp_client.call_tool("list_renders", {"project_id": project_id})
+    data = result.structured_content
+    assert data["project_id"] == project_id
+    renders = data["renders"]
+    assert [item["output_name"] for item in renders] == ["second", "first"]
+
+    failed, completed = renders
+    assert failed["status"] == "failed"
+    assert failed["output_path"] is None
+    assert failed["error"] == "Remotion failed while rendering the video: boom"
+    assert failed["render_seconds"] == 3.25
+    assert failed["duration_seconds"] is None
+    assert failed["width"] == 1080
+    assert failed["height"] == 1920
+    assert failed["fps"] == 30
+    assert failed["frame_count"] == 180
+    assert failed["cost_usd"] == 0.0
+    assert failed["created_at"]
+
+    assert completed["status"] == "completed"
+    assert completed["output_path"] == str(root / "exports" / "first.mp4")
+    assert completed["error"] is None
+    assert completed["render_seconds"] == 12.5
+    assert completed["duration_seconds"] == 5.0
+    assert completed["cost_usd"] == 0.0
+
+    limited = await mcp_client.call_tool("list_renders", {"project_id": project_id, "limit": 1})
+    assert [item["output_name"] for item in limited.structured_content["renders"]] == ["second"]
+
+    fresh_project = await _new_project(mcp_client)
+    none = await mcp_client.call_tool("list_renders", {"project_id": fresh_project})
+    assert none.structured_content["renders"] == []
+
+    with pytest.raises(ToolError, match="list_projects"):
+        await mcp_client.call_tool("list_renders", {"project_id": "missing-project"})
+    with pytest.raises(ToolError):
+        await mcp_client.call_tool("list_renders", {"project_id": project_id, "limit": 0})
+    with pytest.raises(ToolError):
+        await mcp_client.call_tool("list_renders", {"project_id": project_id, "limit": 101})
+
+
+def test_list_renders_reports_db_read_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    projects.create_project(title="History Test", style="watercolor")
+    created = projects.list_projects()[0]
+    real_connect = db.connect
+
+    def broken_connect():
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(db, "connect", broken_connect)
+    with pytest.raises(remotion_module.RenderError, match="Could not read render history"):
+        remotion_module.list_renders(created.id)
+    monkeypatch.setattr(db, "connect", real_connect)
+
+
 async def test_get_edit_rebuilds_default_when_saved_edit_is_broken(mcp_client) -> None:
     project_id = await _new_project(mcp_client)
     await _board(mcp_client, project_id, ["shot-01", "shot-02"])

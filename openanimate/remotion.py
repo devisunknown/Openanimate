@@ -27,6 +27,8 @@ from openanimate.models import (
     EditLayer,
     EditResult,
     EditSpec,
+    RenderHistory,
+    RenderRecord,
     RenderResult,
     Shot,
 )
@@ -47,6 +49,7 @@ COMPOSITION_ID = "OpenAnimate"
 DEFAULT_FPS = 30
 EDIT_FILE = "edit.json"
 RENDER_TIMEOUT_SECONDS = 900
+MAX_RENDER_HISTORY = 100
 REMOTION_PACKAGES = ("bundler", "media", "renderer")
 MAX_TEXT_CHARS = 1000
 COLOR_PATTERN = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
@@ -380,6 +383,56 @@ def _record_render(
             conn.close()
     except (sqlite3.Error, OSError) as exc:
         logger.warning("Could not record render history for project %s: %s", project_id, exc)
+
+
+def list_renders(project_id: str, limit: int = 20) -> RenderHistory:
+    try:
+        get_project(project_id)
+    except ProjectError as exc:
+        raise EditError(str(exc)) from exc
+    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= MAX_RENDER_HISTORY:
+        raise EditError(f"limit must be a whole number from 1 to {MAX_RENDER_HISTORY}.")
+    try:
+        conn = db.connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT id, project_id, output_name, output_path, status, width, height, fps,
+                       frame_count, duration_seconds, cost_usd, render_seconds, error, created_at
+                FROM renders
+                WHERE project_id = ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (project_id, limit),
+            ).fetchall()
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError) as exc:
+        raise RenderError(f"Could not read render history for project {project_id!r}: {exc}") from exc
+    root = project_dir(project_id)
+    renders: list[RenderRecord] = []
+    for row in rows:
+        output_path = row["output_path"]
+        renders.append(
+            RenderRecord(
+                id=row["id"],
+                project_id=row["project_id"],
+                output_name=row["output_name"],
+                output_path=str(root / output_path) if output_path else None,
+                status=row["status"],
+                width=row["width"],
+                height=row["height"],
+                fps=row["fps"],
+                frame_count=row["frame_count"],
+                duration_seconds=row["duration_seconds"],
+                cost_usd=row["cost_usd"],
+                render_seconds=row["render_seconds"],
+                error=row["error"],
+                created_at=datetime.fromisoformat(row["created_at"]),
+            )
+        )
+    return RenderHistory(project_id=project_id, renders=renders)
 
 
 def _require_remotion_node() -> str:

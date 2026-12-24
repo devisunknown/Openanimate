@@ -229,6 +229,8 @@ Table columns:
 | `error` | text or null | Error message for a failed render, cut to 1000 characters. Null on success |
 | `created_at` | text | UTC time in ISO 8601 format |
 
+Call `list_renders(project_id, limit=20)` to read the same history from your agent. It returns completed exports and failed attempts, newest first, with error text and timings. `output_path` is a full file path for completed renders and null for failed renders.
+
 View recent renders:
 
 ```bash

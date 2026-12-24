@@ -31,6 +31,7 @@ async def test_tools_are_listed_with_schemas(mcp_client) -> None:
         "get_edit",
         "save_edit",
         "render_video",
+        "list_renders",
     }
     for tool in tools:
         assert tool.description

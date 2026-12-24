@@ -1,6 +1,6 @@
 # OpenAnimate tool reference
 
-OpenAnimate exposes 17 MCP tools. Your agent calls them in the order of the workflow: project, characters, storyboard, keyframes, clips, audio, edit and export.
+OpenAnimate exposes 18 MCP tools. Your agent calls them in the order of the workflow: project, characters, storyboard, keyframes, clips, audio, edit and export.
 
 Costs below are the defaults in `models.toml`, checked on fal.ai/pricing on 23 December 2026. Prices can change. Call `estimate_cost` before spend and read the tool result for the exact charge.
 
@@ -238,6 +238,32 @@ The tool uses the saved `edit.json` when it exists, or builds the default plan w
 It writes to a temporary file, checks dimensions with `ffprobe`, then moves the file into place. A failed render keeps the old export. Each attempt that starts Remotion writes a row to the `renders` table in `openanimate.db`, with cost $0.00. See [EDITING.md](EDITING.md#render-history).
 
 Returns `video_path`, `duration_seconds`, `width`, `height`, `fps`, `frame_count`, `shot_count`, `layer_count`, `used_default_edit`, `engine`, `cost_usd` and `render_seconds`.
+
+### `list_renders`
+
+List past `render_video` attempts for one project, newest first. Cost: $0.00.
+
+| Parameter | Type | Default | Notes |
+|---|---|---|---|
+| `project_id` | string | required | Project ID |
+| `limit` | integer | `20` | 1 to 100 attempts, newest first |
+
+Returns `project_id` and `renders`. Each render has:
+
+| Field | Meaning |
+|---|---|
+| `id` | Row number. Increases with each attempt |
+| `output_name` | Name passed to `render_video` |
+| `status` | `completed` or `failed` |
+| `output_path` | Full path to `exports/<name>.mp4` for a completed render. Null for a failed render |
+| `error` | Error message for a failed render, cut to 1000 characters. Null on success |
+| `render_seconds` | Wall time in seconds from the start of the render to success or failure |
+| `duration_seconds` | Output video duration for a completed render. Null for a failed render |
+| `width`, `height`, `fps`, `frame_count` | Canvas size and length from the edit plan |
+| `cost_usd` | Always `0.0` |
+| `created_at` | UTC time in ISO 8601 format |
+
+Errors before Remotion starts write no history row. A failed render keeps the old export file. See [EDITING.md](EDITING.md#render-history).
 
 ### `compose_video`
 

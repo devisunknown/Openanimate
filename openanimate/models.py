@@ -253,3 +253,25 @@ class RenderResult(BaseModel):
     engine: Literal["remotion"] = "remotion"
     cost_usd: float = 0.0
     render_seconds: float
+
+
+class RenderRecord(BaseModel):
+    id: int
+    project_id: str
+    output_name: str
+    output_path: str | None = None
+    status: Literal["completed", "failed"]
+    width: int | None = None
+    height: int | None = None
+    fps: int | None = None
+    frame_count: int | None = None
+    duration_seconds: float | None = None
+    cost_usd: float = 0.0
+    render_seconds: float = 0.0
+    error: str | None = None
+    created_at: datetime
+
+
+class RenderHistory(BaseModel):
+    project_id: str
+    renders: list[RenderRecord]

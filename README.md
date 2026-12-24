@@ -21,7 +21,7 @@ For pip instead of uv, other platforms, MCP client config and fixes, read [INSTA
 | Document | Content |
 |---|---|
 | [INSTALL.md](INSTALL.md) | Detailed install, MCP client setup, environment variables, update, uninstall and troubleshooting |
-| [docs/TOOLS.md](docs/TOOLS.md) | All 17 MCP tools with parameters, defaults, returns and costs |
+| [docs/TOOLS.md](docs/TOOLS.md) | All 18 MCP tools with parameters, defaults, returns and costs |
 | [docs/EDITING.md](docs/EDITING.md) | Edit plan format, layer rules, animations, example JSON, render flow and render history |
 | [skill/SKILL.md](skill/SKILL.md) | Agent workflow instructions |
 | [models.toml](models.toml) | Model endpoints and prices |
@@ -102,6 +102,7 @@ Tools so far:
 | `get_edit` | Read the edit plan from `edit.json` or build the default plan from the storyboard |
 | `save_edit` | Check and save the edit plan to `edit.json` for $0.00 |
 | `render_video` | Render the edit plan to `exports/<name>.mp4` with Remotion for $0.00 |
+| `list_renders` | List past render attempts for a project, newest first, with errors and timings |
 | `compose_video` | FFmpeg fallback: join clips, mix voice and music, burn subtitles, export MP4 and SRT |
 
 ## Default models and prices
@@ -156,7 +157,7 @@ Animations for image, text and shape layers: `none`, `fade`, `fade_up`, `slide_l
 
 SVG characters get a transparent PNG at `characters/<id>_alpha.png`. Put it in an `image` layer over the clips so the background shows through. The white-background `characters/<id>.png` stays as the reference image for fal. Transparency comes from the drawing itself: if the SVG has a background shape, the result has `has_transparency: false` and the character shows as a rectangle. Remove the background shape in the SVG to let the scene show through.
 
-`render_video` writes to a temporary file, checks it with ffprobe, then moves it to `exports/<name>.mp4`. A failed render keeps the old export. Each `render_video` attempt that starts Remotion is saved in the `renders` table in `openanimate.db`: project, output path inside the project, status, size, time and cost of $0.00. A failed render is saved with its error message.
+`render_video` writes to a temporary file, checks it with ffprobe, then moves it to `exports/<name>.mp4`. A failed render keeps the old export. Each `render_video` attempt that starts Remotion is saved in the `renders` table in `openanimate.db`: project, output path inside the project, status, size, time and cost of $0.00. A failed render is saved with its error message. Use `list_renders` to show past exports and failed attempts, with their errors and timings, to your agent.
 
 `compose_video` runs FFmpeg locally and also costs $0.00. It writes `exports/<name>.mp4` and `exports/<name>.srt`. For 9:16 projects the MP4 is 1080x1920. It is the fallback when Node.js or Remotion is not set up, and the way to get an SRT file. Subtitles come from each shot's voice text and are burned with Pillow-rendered overlays, because the Homebrew FFmpeg build has no libass.
 

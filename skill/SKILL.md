@@ -96,6 +96,7 @@ A 5-second shot costs $0.43 in draft and $0.50 in standard or high, plus optiona
 - To place a character from an SVG drawing over the clips, add an `image` layer with `src` set to `characters/<id>_alpha.png`. The transparent PNG lets the background show through. Set `x`, `y` (layer center in pixels) and `width`.
 - Check the returned `video_path`, `width`, `height`, `duration_seconds` and `frame_count`. For 9:16 the MP4 is 1080x1920.
 - Show the path to the user and ask for a review. If Remotion is not set up, call `compose_video(project_id, output_name="final")` as the FFmpeg fallback. It also writes `exports/<name>.srt`.
+- To show past exports or failed render attempts, call `list_renders(project_id, limit=20)`. It costs $0.00 and returns status, output path, error message, render time and duration, newest first.
 - Report the total from `estimate_cost` (`spent_usd` plus `reserved_usd`) and confirm the final files are inside `~/OpenAnimate/<project_id>/exports/`.
 
 ## Error recovery

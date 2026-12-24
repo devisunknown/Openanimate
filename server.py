@@ -16,6 +16,7 @@ mcp = FastMCP(
     instructions=(
         "OpenAnimate makes animated Shorts locally. Use project tools to create and inspect projects. "
         "Edit and export video with get_edit, save_edit and render_video (Remotion); compose_video is the FFmpeg fallback. "
+        "Use list_renders to show past exports and failed attempts. "
         "Estimate cost before any paid generation. Review every keyframe with the user before animating. "
         "All generated files stay inside the project folder under ~/OpenAnimate."
     ),
