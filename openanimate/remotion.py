@@ -1,15 +1,19 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
+from openanimate import db
 from openanimate.compose import (
     OUTPUT_NAME_PATTERN,
     ComposeError,
@@ -34,6 +38,8 @@ from openanimate.projects import (
     project_dir,
     resolve_inside,
 )
+
+logger = logging.getLogger(__name__)
 
 REMOTION_DIR = PACKAGE_ROOT / "remotion"
 RENDER_SCRIPT = REMOTION_DIR / "scripts" / "render.mjs"
@@ -330,6 +336,52 @@ def _node_executable() -> str | None:
     return shutil.which("node")
 
 
+def _record_render(
+    project_id: str,
+    output_name: str,
+    status: str,
+    render_seconds: float,
+    output_path: str | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    fps: int | None = None,
+    frame_count: int | None = None,
+    duration_seconds: float | None = None,
+    error: str | None = None,
+) -> None:
+    created_at = datetime.now(timezone.utc).isoformat()
+    try:
+        conn = db.connect()
+        try:
+            conn.execute(
+                """
+                INSERT INTO renders (
+                    project_id, output_name, output_path, status, width, height, fps,
+                    frame_count, duration_seconds, cost_usd, render_seconds, error, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0.0, ?, ?, ?)
+                """,
+                (
+                    project_id,
+                    output_name,
+                    output_path,
+                    status,
+                    width,
+                    height,
+                    fps,
+                    frame_count,
+                    duration_seconds,
+                    render_seconds,
+                    error[:1000] if error else None,
+                    created_at,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError) as exc:
+        logger.warning("Could not record render history for project %s: %s", project_id, exc)
+
+
 def _require_remotion_node() -> str:
     node = _node_executable()
     if node is None:
@@ -425,6 +477,19 @@ def render_video(project_id: str, output_name: str = "final") -> RenderResult:
                     "Call render_video again."
                 )
             os.replace(temp_path, final_path)
+    except RenderError as exc:
+        _record_render(
+            project_id=project_id,
+            output_name=output_name,
+            status="failed",
+            width=edit.canvas.width,
+            height=edit.canvas.height,
+            fps=edit.canvas.fps,
+            frame_count=edit.canvas.duration_frames,
+            render_seconds=round(time.monotonic() - started, 2),
+            error=str(exc),
+        )
+        raise
     finally:
         if temp_path.exists():
             try:
@@ -432,10 +497,24 @@ def render_video(project_id: str, output_name: str = "final") -> RenderResult:
             except OSError:
                 pass
 
+    render_seconds = round(time.monotonic() - started, 2)
+    duration_seconds = round(duration, 3)
+    _record_render(
+        project_id=project_id,
+        output_name=output_name,
+        status="completed",
+        output_path=f"exports/{output_name}.mp4",
+        width=out_width,
+        height=out_height,
+        fps=edit.canvas.fps,
+        frame_count=edit.canvas.duration_frames,
+        duration_seconds=duration_seconds,
+        render_seconds=render_seconds,
+    )
     return RenderResult(
         project_id=project_id,
         video_path=str(final_path),
-        duration_seconds=round(duration, 3),
+        duration_seconds=duration_seconds,
         width=out_width,
         height=out_height,
         fps=edit.canvas.fps,
@@ -443,5 +522,5 @@ def render_video(project_id: str, output_name: str = "final") -> RenderResult:
         shot_count=len(load_shots(project_id)),
         layer_count=len(edit.layers),
         used_default_edit=used_default,
-        render_seconds=round(time.monotonic() - started, 2),
+        render_seconds=render_seconds,
     )

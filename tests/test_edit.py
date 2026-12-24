@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import logging
 import shutil
+import sqlite3
 import subprocess
 from pathlib import Path
 
@@ -8,7 +10,7 @@ import pytest
 from fastmcp.exceptions import ToolError
 from PIL import Image, ImageDraw
 
-from openanimate import projects, remotion as remotion_module
+from openanimate import db, projects, remotion as remotion_module
 from openanimate.models import MusicTrack
 from tests.media_helpers import make_audio, make_clip, probe_media
 
@@ -84,6 +86,14 @@ def _prepare_media(project_id: str) -> None:
     )
     projects.save_shots(project_id, shots)
     projects.save_music(project_id, MusicTrack(path="audio/music.mp3", prompt="gentle music box"))
+
+
+def _render_rows(project_id: str):
+    conn = db.connect()
+    try:
+        return conn.execute("SELECT * FROM renders WHERE project_id = ? ORDER BY id", (project_id,)).fetchall()
+    finally:
+        conn.close()
 
 
 def _custom_edit() -> dict:
@@ -320,6 +330,7 @@ async def test_render_video_requires_remotion_setup_and_keeps_old_export(
         await mcp_client.call_tool("render_video", {"project_id": project_id})
     assert "compose_video" in str(error.value)
     assert old_export.read_bytes() == b"old export"
+    assert _render_rows(project_id) == []
 
 
 async def test_render_video_failure_keeps_old_export_and_cleans_temp(
@@ -343,6 +354,55 @@ async def test_render_video_failure_keeps_old_export_and_cleans_temp(
     assert "compose_video" in str(error.value)
     assert old_export.read_bytes() == b"old export"
     assert not (root / "exports" / ".final.rendering.mp4").exists()
+    rows = _render_rows(project_id)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["status"] == "failed"
+    assert row["output_name"] == "final"
+    assert row["output_path"] is None
+    assert row["width"] == 1080
+    assert row["height"] == 1920
+    assert row["fps"] == 30
+    assert row["frame_count"] == 75
+    assert row["duration_seconds"] is None
+    assert row["cost_usd"] == 0.0
+    assert row["render_seconds"] >= 0
+    assert "render broke" in row["error"]
+    assert row["created_at"]
+
+
+def test_record_render_truncates_long_error_and_ignores_db_error(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    remotion_module._record_render(
+        project_id="project-1",
+        output_name="final",
+        status="failed",
+        render_seconds=1.0,
+        error="x" * 1500,
+    )
+    rows = _render_rows("project-1")
+    assert len(rows) == 1
+    assert len(rows[0]["error"]) == 1000
+    assert rows[0]["cost_usd"] == 0.0
+
+    real_connect = remotion_module.db.connect
+
+    def broken_connect():
+        raise sqlite3.OperationalError("disk full")
+
+    monkeypatch.setattr(remotion_module.db, "connect", broken_connect)
+    with caplog.at_level(logging.WARNING):
+        remotion_module._record_render(
+            project_id="project-1",
+            output_name="final",
+            status="failed",
+            render_seconds=1.0,
+            error="second",
+        )
+    assert "Could not record render history" in caplog.text
+    monkeypatch.setattr(remotion_module.db, "connect", real_connect)
+    assert len(_render_rows("project-1")) == 1
 
 
 async def test_get_edit_rebuilds_default_when_saved_edit_is_broken(mcp_client) -> None:
@@ -411,3 +471,19 @@ async def test_render_video_with_remotion_uses_saved_edit(mcp_client) -> None:
     assert streams["video"]["height"] == 1920
     assert streams["audio"]["codec_name"] == "aac"
     assert 2.3 <= float(media["format"]["duration"]) <= 2.7
+
+    rows = _render_rows(project_id)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["status"] == "completed"
+    assert row["output_name"] == "remotion"
+    assert row["output_path"] == "exports/remotion.mp4"
+    assert row["width"] == 1080
+    assert row["height"] == 1920
+    assert row["fps"] == 30
+    assert row["frame_count"] == 75
+    assert row["duration_seconds"] == data["duration_seconds"]
+    assert row["cost_usd"] == 0.0
+    assert row["render_seconds"] == data["render_seconds"]
+    assert row["error"] is None
+    assert row["created_at"]

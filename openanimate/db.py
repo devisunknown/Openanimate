@@ -32,6 +32,24 @@ CREATE TABLE IF NOT EXISTS spending (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_spending_project ON spending (project_id);
+
+CREATE TABLE IF NOT EXISTS renders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL,
+    output_name TEXT NOT NULL,
+    output_path TEXT,
+    status TEXT NOT NULL,
+    width INTEGER,
+    height INTEGER,
+    fps INTEGER,
+    frame_count INTEGER,
+    duration_seconds REAL,
+    cost_usd REAL NOT NULL DEFAULT 0,
+    render_seconds REAL NOT NULL DEFAULT 0,
+    error TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_renders_project ON renders (project_id, id);
 """
 
 JOB_EXTRA_COLUMNS = {"endpoint": "TEXT", "target_id": "TEXT"}

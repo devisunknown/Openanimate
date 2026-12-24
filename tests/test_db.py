@@ -3,14 +3,14 @@ from __future__ import annotations
 from openanimate import db
 
 
-def test_db_creates_jobs_and_spending_tables(isolated_home) -> None:
+def test_db_creates_jobs_spending_and_renders_tables(isolated_home) -> None:
     conn = db.connect()
     try:
         tables = {
             row["name"]
             for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
-        assert {"jobs", "spending"} <= tables
+        assert {"jobs", "spending", "renders"} <= tables
         job_columns = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
         assert {
             "id",
@@ -25,6 +25,23 @@ def test_db_creates_jobs_and_spending_tables(isolated_home) -> None:
             "endpoint",
             "target_id",
         } <= job_columns
+        render_columns = {row["name"] for row in conn.execute("PRAGMA table_info(renders)")}
+        assert {
+            "id",
+            "project_id",
+            "output_name",
+            "output_path",
+            "status",
+            "width",
+            "height",
+            "fps",
+            "frame_count",
+            "duration_seconds",
+            "cost_usd",
+            "render_seconds",
+            "error",
+            "created_at",
+        } <= render_columns
         assert (isolated_home / "openanimate.db").is_file()
     finally:
         conn.close()

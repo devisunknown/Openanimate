@@ -2,6 +2,30 @@
 
 OpenAnimate is a local MCP server (stdio) that makes animated Shorts. Your agent plans the story, shots and prompts, and calls the OpenAnimate tools. The server generates images, video, voice and music through fal.ai with your own `FAL_KEY`, tracks jobs and spending, and edits the MP4 with Remotion (video as code). FFmpeg stays as a fallback exporter. OpenAnimate runs no backend and calls no LLM.
 
+## Quick start
+
+```bash
+git clone https://github.com/YOUR-USER/openanimate.git
+cd openanimate
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -r requirements.txt
+brew install ffmpeg node
+cd remotion && npm ci && cd ..
+export FAL_KEY="your-fal-key"
+```
+
+Replace the clone URL with your repository URL. For pip instead of uv, other platforms, MCP client config and fixes, read [INSTALL.md](INSTALL.md).
+
+## Documentation
+
+| Document | Content |
+|---|---|
+| [INSTALL.md](INSTALL.md) | Detailed install, MCP client setup, environment variables, update, uninstall and troubleshooting |
+| [docs/TOOLS.md](docs/TOOLS.md) | All 17 MCP tools with parameters, defaults, returns and costs |
+| [docs/EDITING.md](docs/EDITING.md) | Edit plan format, layer rules, animations, example JSON, render flow and render history |
+| [skill/SKILL.md](skill/SKILL.md) | Agent workflow instructions |
+| [models.toml](models.toml) | Model endpoints and prices |
+
 ## Requirements
 
 - macOS on Apple Silicon
@@ -11,6 +35,8 @@ OpenAnimate is a local MCP server (stdio) that makes animated Shorts. Your agent
 - A fal.ai account and API key
 
 ## Setup
+
+See [INSTALL.md](INSTALL.md) for full setup steps. Short version:
 
 ```bash
 cd /path/to/openanimate
@@ -105,7 +131,7 @@ Example: one 5-second shot costs $0.15 for the keyframe plus $0.35 for the clip,
 | `standard` | Nano Banana Pro at 1K, $0.15 per image | Kling 2.5 Turbo Pro, $0.07/s | MiniMax Speech 2.8 HD, $0.10 per 1,000 chars |
 | `high` | Nano Banana Pro at 2K, $0.15 per image | Kling 2.6 Pro with `generate_audio=false`, $0.07/s | MiniMax Speech 2.8 HD, $0.10 per 1,000 chars |
 
-Music is MiniMax Music v2 at $0.03 per track in all modes. High mode uses Kling 2.6 Pro without native audio because voice and music are mixed in `compose_video`. Sources: fal.ai/pricing and the model API pages for Nano Banana 2, Nano Banana Pro, Kling 2.5 Turbo Pro, Kling 2.6 Pro, Speech 2.8 HD and Turbo, and MiniMax Music v2 (checked 23 December 2026).
+Music is MiniMax Music v2 at $0.03 per track in all modes. High mode uses Kling 2.6 Pro without native audio because voice and music are mixed locally in `render_video` or `compose_video`. Sources: fal.ai/pricing and the model API pages for Nano Banana 2, Nano Banana Pro, Kling 2.5 Turbo Pro, Kling 2.6 Pro, Speech 2.8 HD and Turbo, and MiniMax Music v2 (checked 23 December 2026).
 
 ## Editing with Remotion
 
@@ -130,7 +156,7 @@ Animations for image, text and shape layers: `none`, `fade`, `fade_up`, `slide_l
 
 SVG characters get a transparent PNG at `characters/<id>_alpha.png`. Put it in an `image` layer over the clips so the background shows through. The white-background `characters/<id>.png` stays as the reference image for fal. Transparency comes from the drawing itself: if the SVG has a background shape, the result has `has_transparency: false` and the character shows as a rectangle. Remove the background shape in the SVG to let the scene show through.
 
-`render_video` writes to a temporary file, checks it with ffprobe, then moves it to `exports/<name>.mp4`. A failed render keeps the old export.
+`render_video` writes to a temporary file, checks it with ffprobe, then moves it to `exports/<name>.mp4`. A failed render keeps the old export. Each `render_video` attempt that starts Remotion is saved in the `renders` table in `openanimate.db`: project, output path inside the project, status, size, time and cost of $0.00. A failed render is saved with its error message.
 
 `compose_video` runs FFmpeg locally and also costs $0.00. It writes `exports/<name>.mp4` and `exports/<name>.srt`. For 9:16 projects the MP4 is 1080x1920. It is the fallback when Node.js or Remotion is not set up, and the way to get an SRT file. Subtitles come from each shot's voice text and are burned with Pillow-rendered overlays, because the Homebrew FFmpeg build has no libass.
 
@@ -146,7 +172,7 @@ SVG characters get a transparent PNG at `characters/<id>_alpha.png`. Put it in a
 ## Data and folders
 
 - Projects live in `~/OpenAnimate/<project_id>/` with `characters/`, `shots/`, `audio/`, `exports/`, `project.json`, `storyboard.json` and the optional saved edit `edit.json`.
-- Jobs and spending live in `~/OpenAnimate/openanimate.db` (SQLite).
+- Jobs, spending and the `render_video` history (table `renders`) live in `~/OpenAnimate/openanimate.db` (SQLite).
 - Set `OPENANIMATE_HOME` to use a different folder.
 - Model endpoints and prices live in `models.toml`. Edit that file to change models without code edits.
 
