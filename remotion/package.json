@@ -1,0 +1,25 @@
+{
+  "name": "openanimate-remotion",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "render": "node scripts/render.mjs"
+  },
+  "dependencies": {
+    "@remotion/bundler": "4.0.551",
+    "@resvg/resvg-js": "2.6.2",
+    "@remotion/cli": "4.0.551",
+    "@remotion/media": "4.0.551",
+    "@remotion/renderer": "4.0.551",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.551"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "typescript": "^5.9.0"
+  }
+}

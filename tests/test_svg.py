@@ -8,7 +8,11 @@ from fastmcp.exceptions import ToolError
 
 from openanimate import projects, providers
 
-requires_qlmanage = pytest.mark.skipif(shutil.which("qlmanage") is None, reason="qlmanage is only on macOS")
+REMOTION_DIR = Path(__file__).resolve().parent.parent / "remotion"
+requires_svg_renderer = pytest.mark.skipif(
+    shutil.which("node") is None or not (REMOTION_DIR / "node_modules" / "@resvg" / "resvg-js").exists(),
+    reason="resvg SVG renderer or Node.js is not installed",
+)
 
 SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 300" width="400" height="600">
   <circle cx="100" cy="80" r="50" fill="#f08a24"/>
@@ -25,7 +29,7 @@ async def _new_project(client) -> str:
     return result.structured_content["id"]
 
 
-@requires_qlmanage
+@requires_svg_renderer
 async def test_import_character_svg_saves_png_reference(mcp_client, tmp_path: Path) -> None:
     project_id = await _new_project(mcp_client)
     source = tmp_path / "fox.svg"
@@ -38,6 +42,7 @@ async def test_import_character_svg_saves_png_reference(mcp_client, tmp_path: Pa
     data = result.structured_content
     assert data["character"]["id"] == "luna"
     assert data["character"]["reference_images"] == ["characters/luna.png"]
+    assert data["has_transparency"] is True
     assert data["cost_usd"] == 0.0
     assert any(getattr(block, "type", None) == "image" for block in result.content)
     assert any("save_storyboard" in getattr(block, "text", "") for block in result.content)
@@ -47,11 +52,23 @@ async def test_import_character_svg_saves_png_reference(mcp_client, tmp_path: Pa
     png = Path(data["image_path"])
     assert png == root / "characters" / "luna.png"
     assert png.read_bytes().startswith(b"\x89PNG")
-    assert projects.get_character(project_id, "luna").reference_images == ["characters/luna.png"]
+    alpha = Path(data["transparent_image_path"])
+    assert alpha == root / "characters" / "luna_alpha.png"
+    assert alpha.read_bytes().startswith(b"\x89PNG")
+    from PIL import Image
+
+    with Image.open(png) as reference_image:
+        assert reference_image.mode == "RGB"
+    with Image.open(alpha) as alpha_image:
+        assert alpha_image.mode == "RGBA"
+        assert alpha_image.getchannel("A").getextrema()[0] == 0
+    character = projects.get_character(project_id, "luna")
+    assert character.reference_images == ["characters/luna.png"]
+    assert character.transparent_image == "characters/luna_alpha.png"
     assert providers.get_provider().requests == {}
 
 
-@requires_qlmanage
+@requires_svg_renderer
 async def test_import_character_svg_allows_doctype(mcp_client, tmp_path: Path) -> None:
     project_id = await _new_project(mcp_client)
     source = tmp_path / "inked.svg"
@@ -85,10 +102,11 @@ async def test_failed_render_leaves_project_unchanged(mcp_client, tmp_path: Path
     root = projects.project_dir(project_id)
     assert not (root / "characters" / "luna.svg").exists()
     assert not (root / "characters" / "luna.png").exists()
+    assert not (root / "characters" / "luna_alpha.png").exists()
     assert projects.get_character(project_id, "luna") is None
 
 
-@requires_qlmanage
+@requires_svg_renderer
 async def test_imported_svg_is_used_as_keyframe_reference(mcp_client, tmp_path: Path) -> None:
     project_id = await _new_project(mcp_client)
     source = tmp_path / "fox.svg"
@@ -110,6 +128,26 @@ async def test_imported_svg_is_used_as_keyframe_reference(mcp_client, tmp_path: 
     requests = list(providers.get_provider().requests.values())
     assert requests[0]["endpoint"] == "fal-ai/nano-banana-pro/edit"
     assert requests[0]["arguments"]["image_urls"][0].endswith("/luna.png")
+
+
+async def test_import_character_svg_reports_opaque_drawing(mcp_client, tmp_path: Path) -> None:
+    project_id = await _new_project(mcp_client)
+    source = tmp_path / "card.svg"
+    source.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 300" width="400" height="600">'
+        '<rect width="200" height="300" fill="#e8f4f8"/>'
+        '<circle cx="100" cy="120" r="70" fill="#f08a24"/>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    result = await mcp_client.call_tool(
+        "import_character_svg", {"project_id": project_id, "name": "Luna", "svg_path": str(source)}
+    )
+    data = result.structured_content
+    assert data["has_transparency"] is False
+    text = " ".join(getattr(block, "text", "") for block in result.content)
+    assert "no transparent areas" in text
+    assert "Remove the background shape" in text
 
 
 async def test_import_character_svg_validation(mcp_client, tmp_path: Path) -> None:

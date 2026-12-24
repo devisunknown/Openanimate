@@ -1,12 +1,13 @@
 # OpenAnimate
 
-OpenAnimate is a local MCP server (stdio) that makes animated Shorts. Your agent plans the story, shots and prompts, and calls the OpenAnimate tools. The server generates images, video, voice and music through fal.ai with your own `FAL_KEY`, tracks jobs and spending, and builds an MP4 with FFmpeg. OpenAnimate runs no backend and calls no LLM.
+OpenAnimate is a local MCP server (stdio) that makes animated Shorts. Your agent plans the story, shots and prompts, and calls the OpenAnimate tools. The server generates images, video, voice and music through fal.ai with your own `FAL_KEY`, tracks jobs and spending, and edits the MP4 with Remotion (video as code). FFmpeg stays as a fallback exporter. OpenAnimate runs no backend and calls no LLM.
 
 ## Requirements
 
 - macOS on Apple Silicon
 - Python 3.11 or newer (FastMCP 4.2.11 needs it)
-- FFmpeg (needed from Phase 4)
+- FFmpeg (used by the compose fallback and media checks)
+- Node.js 18 or newer with npm (used by Remotion; tested with Node 26)
 - A fal.ai account and API key
 
 ## Setup
@@ -15,10 +16,13 @@ OpenAnimate is a local MCP server (stdio) that makes animated Shorts. Your agent
 cd /path/to/openanimate
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python -r requirements.txt
+cd remotion && npm ci && cd ..
 export FAL_KEY="your-fal-key"
 ```
 
 Keep `FAL_KEY` in your shell or in the MCP client config. Never commit it.
+
+Remotion packages are pinned to version 4.0.551 in `remotion/package.json`, and `@resvg/resvg-js` 2.6.2 renders SVG characters with transparency. The first `render_video` call downloads a headless browser, so it needs network access once. Remotion is free for individuals and companies with up to 3 people. Bigger companies need a Remotion Company License.
 
 ## Run the server
 
@@ -60,7 +64,7 @@ Tools so far:
 | `get_project` | Read one project |
 | `list_projects` | List all projects, newest first |
 | `create_character` | Generate and save 1 to 4 reference images for a character |
-| `import_character_svg` | Import a local SVG drawing as a character reference PNG for $0.00 |
+| `import_character_svg` | Import a local SVG drawing as a reference PNG plus a transparent PNG layer for $0.00 |
 | `save_storyboard` | Validate and store the ordered shots, keeping existing media when a shot is unchanged |
 | `estimate_cost` | Price a shot or a project in USD before spending |
 | `generate_keyframe` | Create the first frame of a shot, save it and return the image |
@@ -69,7 +73,10 @@ Tools so far:
 | `cancel_job` | Cancel a pending job and release its reserved budget |
 | `generate_voice` | Make narration or dialogue for one shot and store its subtitle text |
 | `add_music` | Make one background music track and save `audio/music.mp3` |
-| `compose_video` | Join clips, mix voice and music, burn subtitles, and export MP4 and SRT |
+| `get_edit` | Read the edit plan from `edit.json` or build the default plan from the storyboard |
+| `save_edit` | Check and save the edit plan to `edit.json` for $0.00 |
+| `render_video` | Render the edit plan to `exports/<name>.mp4` with Remotion for $0.00 |
+| `compose_video` | FFmpeg fallback: join clips, mix voice and music, burn subtitles, export MP4 and SRT |
 
 ## Default models and prices
 
@@ -100,7 +107,32 @@ Example: one 5-second shot costs $0.15 for the keyframe plus $0.35 for the clip,
 
 Music is MiniMax Music v2 at $0.03 per track in all modes. High mode uses Kling 2.6 Pro without native audio because voice and music are mixed in `compose_video`. Sources: fal.ai/pricing and the model API pages for Nano Banana 2, Nano Banana Pro, Kling 2.5 Turbo Pro, Kling 2.6 Pro, Speech 2.8 HD and Turbo, and MiniMax Music v2 (checked 23 December 2026).
 
-`compose_video` runs FFmpeg locally and costs $0.00. It writes `exports/<name>.mp4` and `exports/<name>.srt`. For 9:16 projects the MP4 is 1080x1920. Subtitles come from each shot's voice text and are burned with Pillow-rendered overlays, because the Homebrew FFmpeg build has no libass.
+## Editing with Remotion
+
+`render_video` is the main exporter. It runs Remotion locally and costs $0.00. It reads the saved `edit.json`; when no edit is saved, it builds the default plan from the storyboard:
+
+- one `clip` layer for each shot, in order
+- one `audio` layer for each shot voice, at the shot start
+- one `text` layer with style `subtitle` for each shot voice text
+- one `audio` layer for the music track, at volume 0.25, with a fade-out at the end
+
+Use `get_edit` and `save_edit` to change the plan. Layers use frame numbers at the canvas frame rate. Each layer has a `type`, a `start` frame and a `duration` in frames.
+
+| Layer type | Fields |
+|---|---|
+| `clip` | `src`: video file inside the project |
+| `image` | `src`: PNG, SVG or other image; optional `x`, `y` (center), `width` |
+| `text` | `text`; optional `x`, `y`, `width`, `size`, `color`, `style` (`plain`, `subtitle`, `title`) |
+| `audio` | `src`; optional `volume` (0 to 1), `fade_in_frames`, `fade_out_frames` |
+| `shape` | `width`, `height`, `color`; optional `x`, `y` |
+
+Animations for image, text and shape layers: `none`, `fade`, `fade_up`, `slide_left`, `slide_right`, `zoom_in`, `zoom_out`, `ken_burns`. Set the speed with `animation_frames`. Set layer opacity with `opacity`.
+
+SVG characters get a transparent PNG at `characters/<id>_alpha.png`. Put it in an `image` layer over the clips so the background shows through. The white-background `characters/<id>.png` stays as the reference image for fal. Transparency comes from the drawing itself: if the SVG has a background shape, the result has `has_transparency: false` and the character shows as a rectangle. Remove the background shape in the SVG to let the scene show through.
+
+`render_video` writes to a temporary file, checks it with ffprobe, then moves it to `exports/<name>.mp4`. A failed render keeps the old export.
+
+`compose_video` runs FFmpeg locally and also costs $0.00. It writes `exports/<name>.mp4` and `exports/<name>.srt`. For 9:16 projects the MP4 is 1080x1920. It is the fallback when Node.js or Remotion is not set up, and the way to get an SRT file. Subtitles come from each shot's voice text and are burned with Pillow-rendered overlays, because the Homebrew FFmpeg build has no libass.
 
 ## Safety and reliability
 
@@ -113,7 +145,7 @@ Music is MiniMax Music v2 at $0.03 per track in all modes. High mode uses Kling 
 
 ## Data and folders
 
-- Projects live in `~/OpenAnimate/<project_id>/` with `characters/`, `shots/`, `audio/`, `exports/`, `project.json` and `storyboard.json`.
+- Projects live in `~/OpenAnimate/<project_id>/` with `characters/`, `shots/`, `audio/`, `exports/`, `project.json`, `storyboard.json` and the optional saved edit `edit.json`.
 - Jobs and spending live in `~/OpenAnimate/openanimate.db` (SQLite).
 - Set `OPENANIMATE_HOME` to use a different folder.
 - Model endpoints and prices live in `models.toml`. Edit that file to change models without code edits.
@@ -133,3 +165,4 @@ Tests mock every paid API and need no `FAL_KEY`.
 - [x] Phase 3: Characters (references and storyboard)
 - [x] Phase 4: Full video (voice, music, compose)
 - [x] Phase 5: Polish (camera presets, style presets, draft and high-quality modes, SKILL.md)
+- [x] Phase 6: Remotion editing (default edit plan, get_edit, save_edit, render_video, transparent SVG layer)

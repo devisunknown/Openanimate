@@ -5,7 +5,7 @@ description: Make an animated Short with the OpenAnimate MCP server. Use when th
 
 # OpenAnimate workflow
 
-OpenAnimate runs locally as an MCP server. You plan the story, shots and prompts, review quality with the user, and call the tools. The server generates images, video, voice and music, tracks jobs and spending, and builds the MP4 with FFmpeg. It does not call an LLM.
+OpenAnimate runs locally as an MCP server. You plan the story, shots and prompts, review quality with the user, and call the tools. The server generates images, video, voice and music, tracks jobs and spending, and edits the MP4 with Remotion (video as code). FFmpeg is the fallback exporter. It does not call an LLM.
 
 ## Rules
 
@@ -25,7 +25,8 @@ OpenAnimate runs locally as an MCP server. You plan the story, shots and prompts
 | Clip | `animate_shot` | $0.07/s Kling 2.5 Turbo Pro | $0.07/s Kling 2.5 Turbo Pro | $0.07/s Kling 2.6 Pro (no native audio) |
 | Voice | `generate_voice` | $0.06 per 1,000 chars | $0.10 per 1,000 chars | $0.10 per 1,000 chars |
 | Music | `add_music` | $0.03/track | $0.03/track | $0.03/track |
-| Compose | `compose_video` | $0.00 (local FFmpeg) | $0.00 | $0.00 |
+| Render | `render_video` | $0.00 (local Remotion) | $0.00 | $0.00 |
+| Fallback export | `compose_video` | $0.00 (local FFmpeg) | $0.00 | $0.00 |
 
 A 5-second shot costs $0.43 in draft and $0.50 in standard or high, plus optional audio. Always confirm with `estimate_cost` because models and prices live in `models.toml`.
 
@@ -42,7 +43,7 @@ A 5-second shot costs $0.43 in draft and $0.50 in standard or high, plus optiona
 
 - For each recurring character call `create_character(project_id, name, description, character_id, num_references)`.
 - Describe age, face, hair, clothes and colors in plain words. Use 1 reference image for simple characters, 2 for heroes.
-- If the user has an SVG drawing, call `import_character_svg(project_id, name, svg_path)` instead. It costs $0.00, copies the SVG into the project, and renders a PNG reference image with macOS QuickLook.
+- If the user has an SVG drawing, call `import_character_svg(project_id, name, svg_path)` instead. It costs $0.00, copies the SVG into the project, and renders two PNGs with resvg: `characters/<id>.png` on white for the image model, and `characters/<id>_alpha.png` with transparency for editing. Check `has_transparency` in the result. If it is false, the SVG has its own background shape: ask the user to remove that shape, or import the SVG again without it, so the character does not show as a rectangle over the scene.
 - Show the returned images to the user. If the look is wrong, call `create_character` again with `regenerate=true` after the user approves the extra cost.
 - Reuse the same `character_id` in every shot so the face and outfit stay the same.
 
@@ -87,11 +88,14 @@ A 5-second shot costs $0.43 in draft and $0.50 in standard or high, plus optiona
 - Call `add_music(project_id, prompt, lyrics_prompt)` once for a background track. Omit `lyrics_prompt` for an instrumental.
 - Show the audio file paths and costs to the user and change lines with `regenerate=true` only with approval.
 
-## Step 8: Compose and deliver
+## Step 8: Edit, render and deliver
 
-- Call `compose_video(project_id, output_name="final", burn_subtitles=true, voice_volume=1.0, music_volume=0.25)`. It costs $0.00 and needs every shot to have a clip.
-- Check the returned `video_path`, `srt_path`, `width`, `height`, `duration_seconds` and `subtitle_cues`. For 9:16 the MP4 is 1080x1920.
-- Show both paths to the user and ask for a review. Use `burn_subtitles=false` if the user wants clean video plus the SRT file only.
+- Call `render_video(project_id, output_name="final")`. It costs $0.00, uses Remotion and needs every shot to have a clip.
+- To control the edit, call `get_edit` first. It returns the default plan built from the storyboard: clips in order, voice at each shot start, subtitles from the voice text and music at volume 0.25. Change the plan and save it with `save_edit` before rendering.
+- Edit layers use frame numbers at the canvas frame rate. Types: `clip`, `image`, `text`, `audio` and `shape`. Animations for image, text and shape layers: `none`, `fade`, `fade_up`, `slide_left`, `slide_right`, `zoom_in`, `zoom_out`, `ken_burns`. Audio layers use `volume`, `fade_in_frames` and `fade_out_frames`.
+- To place a character from an SVG drawing over the clips, add an `image` layer with `src` set to `characters/<id>_alpha.png`. The transparent PNG lets the background show through. Set `x`, `y` (layer center in pixels) and `width`.
+- Check the returned `video_path`, `width`, `height`, `duration_seconds` and `frame_count`. For 9:16 the MP4 is 1080x1920.
+- Show the path to the user and ask for a review. If Remotion is not set up, call `compose_video(project_id, output_name="final")` as the FFmpeg fallback. It also writes `exports/<name>.srt`.
 - Report the total from `estimate_cost` (`spent_usd` plus `reserved_usd`) and confirm the final files are inside `~/OpenAnimate/<project_id>/exports/`.
 
 ## Error recovery
@@ -99,4 +103,5 @@ A 5-second shot costs $0.43 in draft and $0.50 in standard or high, plus optiona
 - "Budget refused": nothing was submitted. Tell the user how much is left. Lower the scope, or create a new project with a higher `spending_limit_usd`.
 - "Submission failed ... did not retry the submit": check the fal dashboard before using `regenerate=true`, so you do not pay twice.
 - "Still in_progress" or a timeout: call `get_job` again. Never submit a duplicate job.
+- Remotion setup error: tell the user to run `cd remotion && npm ci` and install Node.js 18 or newer. Until then, use `compose_video` as the FFmpeg fallback.
 - FAL_KEY error: tell the user to export `FAL_KEY` in the environment that starts the server. For a free dry run, set `OPENANIMATE_PROVIDER=mock`.

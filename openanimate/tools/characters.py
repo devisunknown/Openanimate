@@ -13,6 +13,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.tools import ToolResult
 from fastmcp.utilities.types import Image
 from mcp.types import TextContent
+from PIL import Image as PILImage
 from pydantic import Field
 
 from openanimate import jobs
@@ -137,11 +138,20 @@ def _character_tool_result(
 
 
 def _svg_tool_result(result: SvgCharacterResult, character_id: str) -> ToolResult:
+    if result.has_transparency:
+        transparency_note = "The transparent layer lets the background show through."
+    else:
+        transparency_note = (
+            "The drawing has no transparent areas, so it shows as a rectangle over other layers. "
+            "Remove the background shape from the SVG to let the scene show through."
+        )
     message = (
         f"Character {character_id!r} was imported from SVG {Path(result.svg_path).name}. "
-        f"Reference image: {result.image_path}. Cost: $0.00. "
+        f"Reference image: {result.image_path}. Edit layer: {result.transparent_image_path}. "
+        f"{transparency_note} Cost: $0.00. "
         "Review it with the user. Next: call save_storyboard with "
-        f"character_ids ['{character_id}'], then generate_keyframe for each shot."
+        f"character_ids ['{character_id}'], then generate_keyframe for each shot. "
+        "Use the edit layer in a Remotion image layer so the character matches the background."
     )
     return ToolResult(
         content=[Image(path=result.image_path), TextContent(type="text", text=message)],
@@ -277,8 +287,8 @@ def register(mcp: FastMCP) -> None:
     ) -> ToolResult:
         """Import a local SVG drawing as a character reference image. Costs $0.00 and calls no image model.
 
-        The tool checks the SVG, copies it into the project folder, and renders it to a PNG reference image with macOS QuickLook. It returns the PNG to view.
-        Next step: pass the returned character_id in save_storyboard and generate_keyframe.
+        The tool checks the SVG, copies it into the project folder, and renders two PNGs with resvg: a white-background reference image for the image model and a transparent PNG for editing over any background. It returns the reference PNG to view.
+        Next step: pass the returned character_id in save_storyboard and generate_keyframe, or add the transparent PNG in a Remotion image layer.
         """
         try:
             get_project(project_id)
@@ -307,16 +317,23 @@ def register(mcp: FastMCP) -> None:
             validate_svg(data, source.name)
             with tempfile.TemporaryDirectory(prefix="openanimate-svg-") as tmp:
                 staged_png = Path(tmp) / "reference.png"
-                render_svg_to_png(source, staged_png)
+                staged_alpha = Path(tmp) / "transparent.png"
+                render_svg_to_png(source, staged_png, staged_alpha)
                 png_bytes = staged_png.read_bytes()
+                alpha_bytes = staged_alpha.read_bytes()
+                with PILImage.open(staged_alpha) as alpha_image:
+                    has_transparency = alpha_image.getchannel("A").getextrema()[0] < 255
             base = project_dir(project_id)
             svg_rel = f"characters/{resolved_id}.svg"
             image_rel = f"characters/{resolved_id}.png"
+            alpha_rel = f"characters/{resolved_id}_alpha.png"
             svg_target = base / svg_rel
             image_target = base / image_rel
+            alpha_target = base / alpha_rel
             svg_target.parent.mkdir(parents=True, exist_ok=True)
             svg_target.write_bytes(data)
             image_target.write_bytes(png_bytes)
+            alpha_target.write_bytes(alpha_bytes)
             character = save_character(
                 project_id,
                 Character(
@@ -324,6 +341,7 @@ def register(mcp: FastMCP) -> None:
                     name=clean_name,
                     description=clean_description,
                     reference_images=[image_rel],
+                    transparent_image=alpha_rel,
                 ),
             )
             result = SvgCharacterResult(
@@ -331,6 +349,8 @@ def register(mcp: FastMCP) -> None:
                 character=character,
                 svg_path=str(svg_target),
                 image_path=str(image_target),
+                transparent_image_path=str(alpha_target),
+                has_transparency=has_transparency,
             )
             return _svg_tool_result(result, resolved_id)
         except ToolError:

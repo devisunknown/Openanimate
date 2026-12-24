@@ -1,0 +1,351 @@
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import pytest
+from fastmcp.exceptions import ToolError
+from PIL import Image, ImageDraw
+
+from openanimate import projects, remotion as remotion_module
+from openanimate.models import MusicTrack
+from tests.media_helpers import make_audio, make_clip, probe_media
+
+REMOTION_DIR = Path(__file__).resolve().parent.parent / "remotion"
+requires_remotion = pytest.mark.skipif(
+    shutil.which("node") is None or not (REMOTION_DIR / "node_modules" / "@remotion" / "renderer").exists(),
+    reason="Remotion packages or Node.js are not installed",
+)
+
+
+async def _new_project(client, limit: float = 10.0, aspect_ratio: str = "9:16") -> str:
+    result = await client.call_tool(
+        "create_project",
+        {
+            "title": "Edit Test",
+            "style": "watercolor storybook",
+            "aspect_ratio": aspect_ratio,
+            "spending_limit_usd": limit,
+        },
+    )
+    return result.structured_content["id"]
+
+
+async def _board(client, project_id: str, shot_ids: list[str]) -> None:
+    shots = [
+        {
+            "id": shot_id,
+            "order": index,
+            "prompt": f"A paper boat sails across puddle {index}",
+            "duration_seconds": 5,
+        }
+        for index, shot_id in enumerate(shot_ids, start=1)
+    ]
+    await client.call_tool("save_storyboard", {"project_id": project_id, "shots": shots})
+
+
+def _make_alpha_png(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    image = Image.new("RGBA", (200, 200), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    draw.ellipse((40, 40, 160, 160), fill=(240, 138, 36, 255))
+    image.save(path, "PNG")
+
+
+def _prepare_media(project_id: str) -> None:
+    root = projects.project_dir(project_id)
+    make_clip(root / "shots" / "shot-01_clip.mp4", duration=1.0, color="red")
+    make_clip(root / "shots" / "shot-02_clip.mp4", duration=1.5, color="blue")
+    make_audio(root / "audio" / "shot-01_voice.mp3", duration=0.8, freq=440)
+    make_audio(root / "audio" / "shot-02_voice.mp3", duration=0.6, freq=660)
+    make_audio(root / "audio" / "music.mp3", duration=1.0, freq=220)
+    _make_alpha_png(root / "characters" / "luna_alpha.png")
+    shots = projects.load_shots(project_id)
+    shots[0] = shots[0].model_copy(
+        update={
+            "clip": "shots/shot-01_clip.mp4",
+            "voice": "audio/shot-01_voice.mp3",
+            "voice_text": "A paper boat sails on a puddle.",
+            "status": "animated",
+        }
+    )
+    shots[1] = shots[1].model_copy(
+        update={
+            "clip": "shots/shot-02_clip.mp4",
+            "voice": "audio/shot-02_voice.mp3",
+            "voice_text": "It reaches a warm stone.",
+            "status": "animated",
+        }
+    )
+    projects.save_shots(project_id, shots)
+    projects.save_music(project_id, MusicTrack(path="audio/music.mp3", prompt="gentle music box"))
+
+
+def _custom_edit() -> dict:
+    return {
+        "version": 1,
+        "canvas": {"width": 1080, "height": 1920, "fps": 30, "duration_frames": 75},
+        "background": "#101820",
+        "layers": [
+            {"type": "clip", "start": 0, "duration": 30, "src": "shots/shot-01_clip.mp4"},
+            {"type": "clip", "start": 30, "duration": 45, "src": "shots/shot-02_clip.mp4"},
+            {
+                "type": "image",
+                "start": 0,
+                "duration": 30,
+                "src": "characters/luna_alpha.png",
+                "x": 540,
+                "y": 1200,
+                "width": 480,
+                "animation": "zoom_in",
+                "animation_frames": 10,
+            },
+            {
+                "type": "shape",
+                "start": 5,
+                "duration": 20,
+                "x": 540,
+                "y": 300,
+                "width": 300,
+                "height": 80,
+                "color": "#ffcc00",
+                "opacity": 0.5,
+                "animation": "fade_up",
+            },
+            {
+                "type": "text",
+                "start": 0,
+                "duration": 30,
+                "text": "Luna wakes up",
+                "style": "subtitle",
+                "animation": "fade",
+                "animation_frames": 6,
+            },
+            {
+                "type": "audio",
+                "start": 0,
+                "duration": 24,
+                "src": "audio/shot-01_voice.mp3",
+                "volume": 0.9,
+                "fade_in_frames": 4,
+                "fade_out_frames": 4,
+            },
+            {
+                "type": "audio",
+                "start": 0,
+                "duration": 75,
+                "src": "audio/music.mp3",
+                "volume": 0.25,
+                "fade_out_frames": 15,
+            },
+        ],
+    }
+
+
+async def test_get_edit_builds_default_plan(mcp_client) -> None:
+    project_id = await _new_project(mcp_client)
+    await _board(mcp_client, project_id, ["shot-01", "shot-02"])
+    _prepare_media(project_id)
+
+    result = await mcp_client.call_tool("get_edit", {"project_id": project_id})
+    data = result.structured_content
+    assert data["saved"] is False
+    edit = data["edit"]
+    assert edit["canvas"] == {"width": 1080, "height": 1920, "fps": 30, "duration_frames": 75}
+    layers = edit["layers"]
+    clips = [layer for layer in layers if layer["type"] == "clip"]
+    voices = [layer for layer in layers if layer["type"] == "audio" and layer["src"].startswith("audio/shot")]
+    music = [layer for layer in layers if layer["type"] == "audio" and layer["src"] == "audio/music.mp3"]
+    subtitles = [layer for layer in layers if layer["type"] == "text"]
+
+    assert [(clip["start"], clip["duration"], clip["src"]) for clip in clips] == [
+        (0, 30, "shots/shot-01_clip.mp4"),
+        (30, 45, "shots/shot-02_clip.mp4"),
+    ]
+    assert [(voice["start"], voice["duration"]) for voice in voices] == [(0, 24), (30, 18)]
+    assert len(subtitles) == 2
+    assert subtitles[0]["text"] == "A paper boat sails on a puddle."
+    assert subtitles[0]["style"] == "subtitle"
+    assert subtitles[0]["start"] == 0
+    assert subtitles[0]["duration"] == 24
+    assert subtitles[0]["animation"] == "fade"
+    assert subtitles[1]["start"] == 30
+    assert subtitles[1]["duration"] == 18
+    assert len(music) == 1
+    assert music[0]["start"] == 0
+    assert music[0]["duration"] == 75
+    assert music[0]["volume"] == 0.25
+    assert music[0]["fade_out_frames"] == 30
+    assert not (projects.project_dir(project_id) / "edit.json").exists()
+
+
+async def test_save_edit_and_get_edit_roundtrip(mcp_client) -> None:
+    project_id = await _new_project(mcp_client)
+    await _board(mcp_client, project_id, ["shot-01", "shot-02"])
+    _prepare_media(project_id)
+
+    saved = await mcp_client.call_tool("save_edit", {"project_id": project_id, "edit": _custom_edit()})
+    assert saved.structured_content["saved"] is True
+    edit_path = projects.project_dir(project_id) / "edit.json"
+    assert edit_path.is_file()
+
+    loaded = await mcp_client.call_tool("get_edit", {"project_id": project_id})
+    assert loaded.structured_content["saved"] is True
+    edit = loaded.structured_content["edit"]
+    assert edit["background"] == "#101820"
+    image_layer = next(layer for layer in edit["layers"] if layer["type"] == "image")
+    assert image_layer["src"] == "characters/luna_alpha.png"
+    assert image_layer["animation"] == "zoom_in"
+    assert len(edit["layers"]) == 7
+
+
+async def test_save_edit_rejects_bad_plans_and_keeps_old_edit(mcp_client) -> None:
+    project_id = await _new_project(mcp_client)
+    await _board(mcp_client, project_id, ["shot-01", "shot-02"])
+    _prepare_media(project_id)
+    await mcp_client.call_tool("save_edit", {"project_id": project_id, "edit": _custom_edit()})
+
+    def with_layer(layer: dict) -> dict:
+        edit = _custom_edit()
+        edit["layers"] = [layer]
+        return edit
+
+    cases = [
+        (
+            {"version": 1, "canvas": _custom_edit()["canvas"], "layers": []},
+            "at least one layer",
+        ),
+        (
+            with_layer({"type": "image", "duration": 10, "src": "characters/missing.png"}),
+            "is missing",
+        ),
+        (
+            with_layer({"type": "image", "duration": 10, "src": "../outside.png"}),
+            "outside project",
+        ),
+        (
+            with_layer({"type": "clip", "start": 70, "duration": 10, "src": "shots/shot-01_clip.mp4"}),
+            "after the last frame",
+        ),
+        (
+            with_layer({"type": "text", "duration": 10, "text": "Hi", "color": "red"}),
+            "hex color",
+        ),
+        (
+            with_layer({"type": "text", "duration": 10, "text": "   "}),
+            "needs text",
+        ),
+        (
+            with_layer({"type": "text", "duration": 10, "text": "Hi", "src": "shots/shot-01_clip.mp4"}),
+            "cannot have src",
+        ),
+        (
+            with_layer({"type": "image", "duration": 10, "src": "characters/luna_alpha.png", "height": 100}),
+            "width only",
+        ),
+        (
+            with_layer(
+                {
+                    "type": "clip",
+                    "duration": 10,
+                    "src": "shots/shot-01_clip.mp4",
+                    "animation": "fade",
+                }
+            ),
+            "does not support animation",
+        ),
+        (
+            with_layer({"type": "shape", "duration": 10, "width": 100}),
+            "needs width and height",
+        ),
+        (
+            with_layer(
+                {
+                    "type": "audio",
+                    "duration": 10,
+                    "src": "audio/music.mp3",
+                    "fade_out_frames": 20,
+                }
+            ),
+            "fade frames",
+        ),
+        (
+            with_layer({"type": "audio", "duration": 10, "src": "audio/music.mp3", "animaton": "fade"}),
+            "animaton",
+        ),
+    ]
+    for bad_edit, pattern in cases:
+        with pytest.raises(ToolError, match=pattern):
+            await mcp_client.call_tool("save_edit", {"project_id": project_id, "edit": bad_edit})
+
+    with pytest.raises(ToolError, match="output_name"):
+        await mcp_client.call_tool("render_video", {"project_id": project_id, "output_name": "../evil"})
+    with pytest.raises(ToolError, match="list_projects"):
+        await mcp_client.call_tool("get_edit", {"project_id": "missing-project"})
+
+    loaded = await mcp_client.call_tool("get_edit", {"project_id": project_id})
+    assert len(loaded.structured_content["edit"]["layers"]) == 7
+
+
+async def test_edit_errors_without_storyboard_or_clips(mcp_client) -> None:
+    empty_project = await _new_project(mcp_client)
+    with pytest.raises(ToolError, match="save_storyboard"):
+        await mcp_client.call_tool("get_edit", {"project_id": empty_project})
+    with pytest.raises(ToolError, match="save_storyboard"):
+        await mcp_client.call_tool("render_video", {"project_id": empty_project})
+
+    project_id = await _new_project(mcp_client)
+    await _board(mcp_client, project_id, ["shot-01"])
+    with pytest.raises(ToolError, match="shot-01 has no clip"):
+        await mcp_client.call_tool("get_edit", {"project_id": project_id})
+
+
+async def test_render_video_requires_remotion_setup_and_keeps_old_export(
+    mcp_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project_id = await _new_project(mcp_client)
+    await _board(mcp_client, project_id, ["shot-01", "shot-02"])
+    _prepare_media(project_id)
+    await mcp_client.call_tool("save_edit", {"project_id": project_id, "edit": _custom_edit()})
+    old_export = projects.project_dir(project_id) / "exports" / "final.mp4"
+    old_export.write_bytes(b"old export")
+
+    monkeypatch.setattr(remotion_module, "_node_executable", lambda: None)
+    with pytest.raises(ToolError, match="Node.js was not found") as error:
+        await mcp_client.call_tool("render_video", {"project_id": project_id})
+    assert "compose_video" in str(error.value)
+    assert old_export.read_bytes() == b"old export"
+
+
+@requires_remotion
+async def test_render_video_with_remotion_uses_saved_edit(mcp_client) -> None:
+    project_id = await _new_project(mcp_client)
+    await _board(mcp_client, project_id, ["shot-01", "shot-02"])
+    _prepare_media(project_id)
+    await mcp_client.call_tool("save_edit", {"project_id": project_id, "edit": _custom_edit()})
+
+    result = await mcp_client.call_tool("render_video", {"project_id": project_id, "output_name": "remotion"})
+    data = result.structured_content
+    root = projects.project_dir(project_id)
+    video_path = root / "exports" / "remotion.mp4"
+    assert data["engine"] == "remotion"
+    assert data["video_path"] == str(video_path)
+    assert data["width"] == 1080
+    assert data["height"] == 1920
+    assert data["fps"] == 30
+    assert data["frame_count"] == 75
+    assert data["shot_count"] == 2
+    assert data["layer_count"] == 7
+    assert data["used_default_edit"] is False
+    assert data["cost_usd"] == 0.0
+    assert data["render_seconds"] >= 0
+    assert video_path.is_file()
+    assert not (root / "exports" / ".remotion.rendering.mp4").exists()
+
+    media = probe_media(video_path)
+    streams = {stream["codec_type"]: stream for stream in media["streams"]}
+    assert streams["video"]["codec_name"] == "h264"
+    assert streams["video"]["width"] == 1080
+    assert streams["video"]["height"] == 1920
+    assert streams["audio"]["codec_name"] == "aac"
+    assert 2.3 <= float(media["format"]["duration"]) <= 2.7

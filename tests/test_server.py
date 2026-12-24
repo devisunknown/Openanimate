@@ -28,6 +28,9 @@ async def test_tools_are_listed_with_schemas(mcp_client) -> None:
         "generate_voice",
         "add_music",
         "compose_video",
+        "get_edit",
+        "save_edit",
+        "render_video",
     }
     for tool in tools:
         assert tool.description
