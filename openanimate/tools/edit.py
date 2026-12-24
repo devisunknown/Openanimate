@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 from typing import Annotated
 
 from fastmcp import FastMCP
@@ -17,22 +16,24 @@ from openanimate.remotion import (
     save_edit as save_edit_impl,
 )
 
-logger = logging.getLogger(__name__)
-
-
 def register(mcp: FastMCP) -> None:
     @mcp.tool
     def get_edit(
         project_id: Annotated[str, Field(description="Project ID from list_projects.")],
+        rebuild: Annotated[
+            bool,
+            Field(description="Set true to ignore a saved edit.json and rebuild the default plan from the storyboard."),
+        ] = False,
     ) -> EditResult:
         """Read the edit plan for a project. Costs $0.00.
 
-        Returns the saved edit.json when it exists. Otherwise it returns the default plan built from the storyboard: clips in order, voice at each shot start, subtitles from the voice text and music across the film.
+        Returns the saved edit.json when it exists, unless rebuild is true. Otherwise it returns the default plan built from the storyboard: clips in order, voice at each shot start, subtitles from the voice text and music across the film.
         Edit layers use frame numbers at the canvas fps. Layer types: clip, image (PNG, SVG, transparent PNG), text, audio and shape.
+        If edit.json is broken or points to a missing file, set rebuild=true to get the default plan again, change it, then call save_edit.
         Next step: change the plan and call save_edit, or call render_video to export it as is.
         """
         try:
-            return get_edit_impl(project_id)
+            return get_edit_impl(project_id, rebuild=rebuild)
         except (EditError, ProjectError) as exc:
             raise ToolError(str(exc)) from exc
 
@@ -47,7 +48,7 @@ def register(mcp: FastMCP) -> None:
         """Validate and save the edit plan to edit.json in the project folder. Costs $0.00.
 
         Checks that layers fit the canvas, files exist inside the project folder, colors are hex and text is present.
-        Animations: none, fade, fade_up, slide_left, slide_right, zoom_in, zoom_out, ken_burns. Audio layers use volume, fade_in_frames and fade_out_frames.
+        Animations work on text, image and shape layers: none, fade, fade_up, slide_left, slide_right, zoom_in, zoom_out and ken_burns. Audio layers use volume, fade_in_frames and fade_out_frames.
         For an SVG character, use characters/<id>_alpha.png in an image layer so the background shows through.
         Next step: call render_video to export the MP4 with Remotion.
         """

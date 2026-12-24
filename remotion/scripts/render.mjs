@@ -105,7 +105,6 @@ async function main() {
       outputLocation: output,
       inputProps,
       logLevel: 'error',
-      onProgress: () => undefined,
     });
 
     const info = await stat(output);

@@ -24,6 +24,7 @@ from openanimate.models import (
     EditResult,
     EditSpec,
     RenderResult,
+    Shot,
 )
 from openanimate.projects import (
     ProjectError,
@@ -40,6 +41,7 @@ COMPOSITION_ID = "OpenAnimate"
 DEFAULT_FPS = 30
 EDIT_FILE = "edit.json"
 RENDER_TIMEOUT_SECONDS = 900
+REMOTION_PACKAGES = ("bundler", "media", "renderer")
 MAX_TEXT_CHARS = 1000
 COLOR_PATTERN = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
 ASSET_SUFFIXES: dict[str, set[str]] = {
@@ -152,7 +154,7 @@ def validate_edit(project_id: str, edit: EditSpec) -> EditSpec:
     return edit
 
 
-def _require_shots_with_clips(project_id: str):
+def _require_shots_with_clips(project_id: str) -> list[Shot]:
     try:
         shots = load_shots(project_id)
     except ProjectError as exc:
@@ -290,17 +292,23 @@ def _read_saved_edit(project_id: str) -> EditSpec:
     except (OSError, ValueError) as exc:
         raise EditError(
             f"edit.json for project {project_id!r} is broken ({exc}). "
-            "Call get_edit to rebuild it from the storyboard, or save_edit to replace it."
+            "Call get_edit with rebuild=True to get the default plan from the storyboard, or save_edit to replace it."
         ) from exc
-    return validate_edit(project_id, edit)
+    try:
+        return validate_edit(project_id, edit)
+    except EditError as exc:
+        raise EditError(
+            f"Saved edit.json for project {project_id!r} is not valid ({exc}). "
+            "Call get_edit with rebuild=True to get the default plan from the storyboard, or save_edit to replace it."
+        ) from exc
 
 
-def get_edit(project_id: str) -> EditResult:
+def get_edit(project_id: str, rebuild: bool = False) -> EditResult:
     try:
         get_project(project_id)
     except ProjectError as exc:
         raise EditError(str(exc)) from exc
-    if _edit_path(project_id).is_file():
+    if not rebuild and _edit_path(project_id).is_file():
         return EditResult(project_id=project_id, saved=True, edit=_read_saved_edit(project_id))
     return EditResult(project_id=project_id, saved=False, edit=build_default_edit(project_id))
 
@@ -322,14 +330,24 @@ def _node_executable() -> str | None:
     return shutil.which("node")
 
 
-def _remotion_setup_problem() -> str | None:
-    if _node_executable() is None:
-        return "Node.js was not found on PATH. Install Node.js 18 or newer, then call render_video again."
+def _require_remotion_node() -> str:
+    node = _node_executable()
+    if node is None:
+        raise RenderError(
+            "Node.js was not found on PATH. Install Node.js 18 or newer, then call render_video again. "
+            "The FFmpeg fallback is compose_video."
+        )
     if not RENDER_SCRIPT.is_file():
-        return f"The Remotion render script is missing at {RENDER_SCRIPT}. Restore the remotion folder, then call render_video again."
-    if not (REMOTION_DIR / "node_modules" / "@remotion" / "renderer").exists():
-        return "Remotion packages are not installed. Run 'cd remotion && npm ci' in the OpenAnimate folder, then call render_video again."
-    return None
+        raise RenderError(
+            f"The Remotion render script is missing at {RENDER_SCRIPT}. Restore the remotion folder, then call render_video again. "
+            "The FFmpeg fallback is compose_video."
+        )
+    if not all((REMOTION_DIR / "node_modules" / "@remotion" / name).exists() for name in REMOTION_PACKAGES):
+        raise RenderError(
+            "Remotion packages are not installed. Run 'cd remotion && npm ci' in the OpenAnimate folder, "
+            "then call render_video again. The FFmpeg fallback is compose_video."
+        )
+    return node
 
 
 def render_video(project_id: str, output_name: str = "final") -> RenderResult:
@@ -343,13 +361,7 @@ def render_video(project_id: str, output_name: str = "final") -> RenderResult:
         raise EditError(str(exc)) from exc
     used_default = not _edit_path(project_id).is_file()
     edit = build_default_edit(project_id) if used_default else _read_saved_edit(project_id)
-    edit = validate_edit(project_id, edit)
-    problem = _remotion_setup_problem()
-    if problem is not None:
-        raise RenderError(problem + " The FFmpeg fallback is compose_video.")
-    node = _node_executable()
-    if node is None:
-        raise RenderError("Node.js was not found on PATH. Install Node.js 18 or newer, then call render_video again.")
+    node = _require_remotion_node()
 
     root = project_dir(project_id)
     exports = root / "exports"
@@ -384,7 +396,10 @@ def render_video(project_id: str, output_name: str = "final") -> RenderResult:
                     timeout=RENDER_TIMEOUT_SECONDS,
                 )
             except FileNotFoundError as exc:
-                raise RenderError("Node.js was not found on PATH. Install Node.js 18 or newer, then call render_video again.") from exc
+                raise RenderError(
+                    "Node.js was not found on PATH. Install Node.js 18 or newer, then call render_video again. "
+                    "The FFmpeg fallback is compose_video."
+                ) from exc
             except subprocess.TimeoutExpired as exc:
                 raise RenderError(
                     f"Remotion took longer than {RENDER_TIMEOUT_SECONDS // 60} minutes and was stopped. "

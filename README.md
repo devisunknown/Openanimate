@@ -116,7 +116,7 @@ Music is MiniMax Music v2 at $0.03 per track in all modes. High mode uses Kling 
 - one `text` layer with style `subtitle` for each shot voice text
 - one `audio` layer for the music track, at volume 0.25, with a fade-out at the end
 
-Use `get_edit` and `save_edit` to change the plan. Layers use frame numbers at the canvas frame rate. Each layer has a `type`, a `start` frame and a `duration` in frames.
+Use `get_edit` and `save_edit` to change the plan. Use `get_edit(project_id, rebuild=true)` to ignore a saved `edit.json` and get the default plan again. This also works when `edit.json` is broken or points to a missing file. Layers use frame numbers at the canvas frame rate. Each layer has a `type`, a `start` frame and a `duration` in frames.
 
 | Layer type | Fields |
 |---|---|

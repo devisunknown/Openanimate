@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,11 @@ from tests.media_helpers import make_audio, make_clip, probe_media
 
 REMOTION_DIR = Path(__file__).resolve().parent.parent / "remotion"
 requires_remotion = pytest.mark.skipif(
-    shutil.which("node") is None or not (REMOTION_DIR / "node_modules" / "@remotion" / "renderer").exists(),
+    shutil.which("node") is None
+    or not all(
+        (REMOTION_DIR / "node_modules" / "@remotion" / name).exists()
+        for name in ("bundler", "media", "renderer")
+    ),
     reason="Remotion packages or Node.js are not installed",
 )
 
@@ -315,6 +320,63 @@ async def test_render_video_requires_remotion_setup_and_keeps_old_export(
         await mcp_client.call_tool("render_video", {"project_id": project_id})
     assert "compose_video" in str(error.value)
     assert old_export.read_bytes() == b"old export"
+
+
+async def test_render_video_failure_keeps_old_export_and_cleans_temp(
+    mcp_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project_id = await _new_project(mcp_client)
+    await _board(mcp_client, project_id, ["shot-01", "shot-02"])
+    _prepare_media(project_id)
+    await mcp_client.call_tool("save_edit", {"project_id": project_id, "edit": _custom_edit()})
+    root = projects.project_dir(project_id)
+    old_export = root / "exports" / "final.mp4"
+    old_export.write_bytes(b"old export")
+    monkeypatch.setattr(remotion_module, "_require_remotion_node", lambda: "node")
+
+    def fake_run(command, **kwargs):
+        return subprocess.CompletedProcess(command, 1, "", "render broke")
+
+    monkeypatch.setattr(remotion_module.subprocess, "run", fake_run)
+    with pytest.raises(ToolError, match="Remotion failed while rendering the video: render broke") as error:
+        await mcp_client.call_tool("render_video", {"project_id": project_id})
+    assert "compose_video" in str(error.value)
+    assert old_export.read_bytes() == b"old export"
+    assert not (root / "exports" / ".final.rendering.mp4").exists()
+
+
+async def test_get_edit_rebuilds_default_when_saved_edit_is_broken(mcp_client) -> None:
+    project_id = await _new_project(mcp_client)
+    await _board(mcp_client, project_id, ["shot-01", "shot-02"])
+    _prepare_media(project_id)
+    await mcp_client.call_tool("save_edit", {"project_id": project_id, "edit": _custom_edit()})
+    root = projects.project_dir(project_id)
+    edit_path = root / "edit.json"
+
+    (root / "characters" / "luna_alpha.png").unlink()
+    with pytest.raises(ToolError, match="rebuild=True") as error:
+        await mcp_client.call_tool("get_edit", {"project_id": project_id})
+    assert "save_edit" in str(error.value)
+    with pytest.raises(ToolError, match="rebuild=True"):
+        await mcp_client.call_tool("render_video", {"project_id": project_id})
+
+    rebuilt = await mcp_client.call_tool("get_edit", {"project_id": project_id, "rebuild": True})
+    data = rebuilt.structured_content
+    assert data["saved"] is False
+    assert data["edit"]["background"] == "#000000"
+    assert [layer["type"] for layer in data["edit"]["layers"]].count("clip") == 2
+
+    await mcp_client.call_tool("save_edit", {"project_id": project_id, "edit": data["edit"]})
+    loaded = await mcp_client.call_tool("get_edit", {"project_id": project_id})
+    assert loaded.structured_content["saved"] is True
+
+    edit_path.write_text("{broken", encoding="utf-8")
+    with pytest.raises(ToolError, match="rebuild=True"):
+        await mcp_client.call_tool("get_edit", {"project_id": project_id})
+    assert edit_path.read_text(encoding="utf-8") == "{broken"
+    rebuilt_again = await mcp_client.call_tool("get_edit", {"project_id": project_id, "rebuild": True})
+    assert rebuilt_again.structured_content["saved"] is False
+    assert edit_path.read_text(encoding="utf-8") == "{broken"
 
 
 @requires_remotion

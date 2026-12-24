@@ -1,9 +1,9 @@
 import React from 'react';
 import {Video} from '@remotion/media';
 import {Sequence, staticFile} from 'remotion';
-import {EditCanvas, EditLayer} from '../types';
+import {EditLayer} from '../types';
 
-export const Clip: React.FC<{layer: EditLayer; canvas: EditCanvas}> = ({layer}) => {
+export const Clip: React.FC<{layer: EditLayer}> = ({layer}) => {
   return (
     <Sequence from={layer.start ?? 0} durationInFrames={layer.duration}>
       <Video

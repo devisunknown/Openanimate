@@ -7,4 +7,3 @@ __pycache__/
 *.sqlite3
 .DS_Store
 remotion/node_modules/
-remotion/.bundle/

@@ -10,13 +10,13 @@ import {EditCanvas, EditLayer, OpenAnimateProps} from './types';
 const renderLayer = (layer: EditLayer, canvas: EditCanvas, index: number) => {
   switch (layer.type) {
     case 'clip':
-      return <Clip key={index} layer={layer} canvas={canvas} />;
+      return <Clip key={index} layer={layer} />;
     case 'image':
       return <Still key={index} layer={layer} canvas={canvas} />;
     case 'text':
       return <TextLayer key={index} layer={layer} canvas={canvas} />;
     case 'audio':
-      return <AudioLayer key={index} layer={layer} canvas={canvas} />;
+      return <AudioLayer key={index} layer={layer} />;
     case 'shape':
       return <Shape key={index} layer={layer} canvas={canvas} />;
     default:

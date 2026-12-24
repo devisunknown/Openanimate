@@ -89,16 +89,19 @@ def render_svg_to_png(
         with Image.open(rendered) as opened:
             image = opened.convert("RGBA")
     bbox = image.getchannel("A").getbbox()
-    if bbox is not None:
-        left, top, right, bottom = bbox
-        pad = max(8, int(size * 0.02))
-        box = (
-            max(0, left - pad),
-            max(0, top - pad),
-            min(image.width, right + pad),
-            min(image.height, bottom + pad),
+    if bbox is None:
+        raise SvgError(
+            f"SVG file {svg_path.name!r} has no visible pixels. Check that the drawing has visible shapes, then import it again."
         )
-        image = image.crop(box)
+    left, top, right, bottom = bbox
+    pad = max(8, int(size * 0.02))
+    box = (
+        max(0, left - pad),
+        max(0, top - pad),
+        min(image.width, right + pad),
+        min(image.height, bottom + pad),
+    )
+    image = image.crop(box)
     background = Image.new("RGB", image.size, (255, 255, 255))
     background.paste(image, mask=image.getchannel("A"))
     background.save(png_path, "PNG")

@@ -150,6 +150,19 @@ async def test_import_character_svg_reports_opaque_drawing(mcp_client, tmp_path:
     assert "Remove the background shape" in text
 
 
+@requires_svg_renderer
+async def test_import_character_svg_rejects_empty_drawing(mcp_client, tmp_path: Path) -> None:
+    project_id = await _new_project(mcp_client)
+    source = tmp_path / "empty.svg"
+    source.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"></svg>', encoding="utf-8")
+    with pytest.raises(ToolError, match="no visible pixels"):
+        await mcp_client.call_tool(
+            "import_character_svg", {"project_id": project_id, "name": "Luna", "svg_path": str(source)}
+        )
+    assert projects.list_characters(project_id) == []
+    assert not (projects.project_dir(project_id) / "characters" / "luna.svg").exists()
+
+
 async def test_import_character_svg_validation(mcp_client, tmp_path: Path) -> None:
     project_id = await _new_project(mcp_client)
     missing = tmp_path / "missing.svg"

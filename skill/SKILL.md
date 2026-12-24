@@ -104,4 +104,5 @@ A 5-second shot costs $0.43 in draft and $0.50 in standard or high, plus optiona
 - "Submission failed ... did not retry the submit": check the fal dashboard before using `regenerate=true`, so you do not pay twice.
 - "Still in_progress" or a timeout: call `get_job` again. Never submit a duplicate job.
 - Remotion setup error: tell the user to run `cd remotion && npm ci` and install Node.js 18 or newer. Until then, use `compose_video` as the FFmpeg fallback.
+- Broken `edit.json` or missing edit file: call `get_edit(project_id, rebuild=true)` to get the default plan again, change it if needed, then call `save_edit`.
 - FAL_KEY error: tell the user to export `FAL_KEY` in the environment that starts the server. For a free dry run, set `OPENANIMATE_PROVIDER=mock`.
